@@ -64,8 +64,8 @@ class LibraryTests(WorkbenchFixture):
     def test_collection_evidence_and_actionable_topics(self):
         refs = []
         for source, body in [
-            ("Paper", "First. shared signal."),
-            ("Paper II", "Second. shared insight."),
+            ("Paper", "How do I export chat history?"),
+            ("Paper II", "I need to export my chat history safely."),
         ]:
             form = {
                 "name": source,
@@ -76,7 +76,7 @@ class LibraryTests(WorkbenchFixture):
             run = self.client.post("/api/runs", json=form).json()["id"]
             (material,) = self.library("materials", run_id=run)["items"]
             refs.append({field: material[field] for field in ("run_id", "material_id")})
-        self.client.put("/api/projects/1", json={"topics": "shared"}).raise_for_status()
+        self.client.put("/api/projects/1", json={"topics": "chat history"}).raise_for_status()
         response = self.client.post(
             "/api/projects/1/collections",
             json={"name": "Mix", "request_key": str(uuid4()), "items": refs},
@@ -86,7 +86,7 @@ class LibraryTests(WorkbenchFixture):
         for ref in refs:
             (original,) = self.library('materials', run_id=ref['run_id'])['items']
             self.assertEqual(original['material_id'], ref['material_id'])
-            self.assertIn('shared', original['original'])
+            self.assertIn('chat history', original['original'].casefold())
         self.advance(run, 1)
         self.advance(run, 2)
         group = self.library("topics", run_id=run, source="Paper II", status="候选")[
@@ -102,7 +102,7 @@ class LibraryTests(WorkbenchFixture):
         self.assertEqual(
             [row["source"] for row in group["evidence"]], ["Paper", "Paper II"]
         )
-        self.assertTrue(all("shared" in row["quote"] for row in group["evidence"]))
+        self.assertTrue(all("chat history" in row["quote"].casefold() for row in group["evidence"]))
         self.advance(run, 3, candidate_key=group["key"], title="Chosen")
         self.assertEqual(self.library("topics", status="候选")["items"], [])
         self.assertEqual(self.library("topics", status="未采用")["total"], 2)

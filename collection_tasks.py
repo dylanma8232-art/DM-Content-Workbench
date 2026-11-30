@@ -235,6 +235,8 @@ def comment_feedback(record, platform):
 
 
 def initialize(conn):
+    from peer_report import initialize_reviews
+    initialize_reviews(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS collection_material_retries (
         run_id INTEGER, material_id INTEGER, token TEXT, expires REAL,
         PRIMARY KEY(run_id, material_id))''')
@@ -263,6 +265,17 @@ def initialize(conn):
     if 'signal_lane' not in task_columns:
         conn.execute("ALTER TABLE collection_tasks ADD COLUMN signal_lane TEXT NOT NULL DEFAULT 'trend' CHECK(signal_lane IN ('peer','scene','trend','own'))")
         conn.execute("UPDATE collection_tasks SET signal_lane='peer' WHERE mode='account'")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_comments'").fetchone():
+        conn.execute('''CREATE TABLE collection_comments(project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            platform TEXT NOT NULL, external_id TEXT NOT NULL, lane TEXT NOT NULL, reader TEXT NOT NULL,
+            quote TEXT NOT NULL, url TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(project,platform,external_id,lane,reader,quote))''')
+        project_column = 'r.project_id' if any(row[1] == 'project_id' for row in conn.execute('PRAGMA table_info(runs)')) else '1'
+        conn.execute(f'''INSERT OR IGNORE INTO collection_comments
+            SELECT t.project_id,t.platform,m.value ->> '$.raw.external_id',coalesce(r.payload ->> '$.config.signal_lane',t.signal_lane),
+                coalesce(c.value ->> '$.reader',''),c.value ->> '$.quote',m.value ->> '$.raw.url',date(r.created,'localtime')
+            FROM runs r JOIN collection_tasks t ON t.id=(r.payload ->> '$.config.collection_task_id') AND t.project_id={project_column},
+                json_each(r.payload,'$.materials') m,json_each(m.value,'$.raw.reader_comments') c
+            WHERE r.payload ->> '$.parent' IS NULL ORDER BY r.created,r.id''')
     for name, definition in [('collector_label', "TEXT NOT NULL DEFAULT ''"), ('minutes', 'INTEGER NOT NULL DEFAULT 0'), ('due', 'REAL NOT NULL DEFAULT 0'),
                              ('owner_pid', 'INTEGER'), ('owner_started', 'REAL'), ('resume_status', 'TEXT'),
                              ('lease_until', 'REAL NOT NULL DEFAULT 0'), ('last_run_id', 'INTEGER'), ('current_partial', 'INTEGER'), ('last_error', "TEXT NOT NULL DEFAULT ''")]:
@@ -309,6 +322,8 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
     route = '/api/projects/{project}/collection-tasks'
     import content_image_store
     content_image_store.mount(app, database, project_settings)
+    from processing_settings import mount_cleaning_preview
+    mount_cleaning_preview(app, database, project_settings)
 
     def process_content(task, rows, **options):
         import content_pipeline
@@ -426,7 +441,8 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                 sql += ' LIMIT ? OFFSET ?'
                 params.extend([limit, offset])
             rows = conn.execute(sql, params)
-            return {**paging, 'tasks': [public(row) for row in rows],
+            counts = dict(conn.execute('SELECT signal_lane,count(*) FROM collection_tasks WHERE project_id=? GROUP BY signal_lane', (project,)))
+            return {**paging, 'lane_counts': counts, 'tasks': [public(row) for row in rows],
                     'platforms': [{'id': key, 'name': name} for key, name in NAMES.items()]}
 
     @app.post(route, status_code=201)
@@ -541,12 +557,29 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                 return json.loads(task['receipt'])
             if task['status'] != expected:
                 raise HTTPException(409, '采集任务状态已变更')
+            by_work = {}
+            for record in records:
+                distinct = by_work.setdefault(record['external_id'], {})
+                for comment in record.get('reader_comments', []):
+                    if len(distinct) < record['comment_limit']:
+                        distinct.setdefault((comment['reader'],comment['quote']), comment)
+            for record in records:
+                if by_work[record['external_id']]:
+                    record['reader_comments'] = list(by_work[record['external_id']].values())
             materials, hashes = [], {}
             updated = skipped_quality = 0
             signal_count = 0
+            observations = {}
             settings = project_settings(conn, project)
             for record in records:
                 key = record['external_id']
+                observed = observations.setdefault(key, {})
+                for comment in record.get('reader_comments', []):
+                    identity = (comment.get('reader') or '', comment['quote'])
+                    if identity not in observed:
+                        observed[identity] = conn.execute('''INSERT OR IGNORE INTO collection_comments
+                            VALUES(?,?,?,?,?,?,?,date('now','localtime'))''',
+                            (project, task['platform'], key, task['signal_lane'], *identity, record['url'])).rowcount
                 if record.get('reader_comments'):
                     from reader_signals import ingest_comments
                     original = {'id': 1, 'title': record['title'], 'body': record['body'] or record['title'], 'raw': record}
@@ -576,7 +609,7 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                                   'body': record['body'] or record['title'], 'raw': record})
             name = f"{NAMES[task['platform']]} · {task['query']}"
             config = {'project_id': project, 'format': 'platform', 'filename': name,
-                      'platform': task['platform'], 'collection_task_id': source}
+                      'platform': task['platform'], 'collection_task_id': source, 'signal_lane': task['signal_lane']}
             run_id = None
             if materials:
                 run = insert_run(conn, name, config, materials)
@@ -603,6 +636,9 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             result['reader_signals_added'] = signal_count
             result['comment_feedback'] = [dict(external_id=record['external_id'],title=record['title'] or record['external_id'],
                 **comment_feedback(record,task['platform'])) for record in {r['external_id']:r for r in records}.values()]
+            for feedback in result['comment_feedback']:
+                observed = observations[feedback['external_id']]
+                feedback.update(observed=len(observed), new=sum(observed.values()), seen=len(observed)-sum(observed.values()))
             result['message'] += f' · 实收评论 {sum(row["count"] for row in result["comment_feedback"])} 条'
             if signal_count:
                 result['message'] += f' · 新增读者原话 {signal_count} 条'

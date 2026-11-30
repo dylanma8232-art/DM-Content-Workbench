@@ -1,4 +1,5 @@
 import unittest
+import json
 
 from playwright.sync_api import expect
 
@@ -6,6 +7,35 @@ from library_browser import LocalBrowserFixture
 
 
 class StageBotBrowserTests(LocalBrowserFixture):
+    def test_sample_review_then_activate(self):
+        run = self.create()
+        base = '/api/projects/1/bots'
+        for stage in ('cleaning','analysis'):
+            self.client.put(base+'/admin/'+stage,json=dict(name=stage,enabled=True,worker_token=stage)).raise_for_status()
+        with self.workspace() as page:
+            page.locator('#projectSettings').click()
+            page.locator('a[href="#stageBots"]').click()
+            panel = page.locator('#stageBots')
+            for stage,label in [('cleaning','清洗交给'),('analysis','分析交给')]:
+                panel.get_by_role('combobox',name=label,exact=True).click()
+                page.get_by_role('option',name=stage,exact=True).click()
+            panel.get_by_label('真实素材的批次编号').fill(str(run))
+            panel.get_by_role('button',name='查看本批素材').click()
+            panel.get_by_role('combobox',name='仅发送这条素材',exact=True).click()
+            page.get_by_role('option',name='2 · 乙',exact=True).click()
+            panel.get_by_role('button',name='发送样本试跑').click()
+            expect(panel).to_contain_text('素材 2） · 清洗 · 等助手领取')
+            for stage,output in [('cleaning',{'cleaned':[dict(id=2,body='阅读材料',reason='保留')]}),
+                                 ('analysis',{'insights':[dict(id=2,quote='阅读材料',pain_point='难找例子')]})]:
+                headers = {'Authorization':'Bearer '+stage}
+                job = self.client.post(base+'/pull',headers=headers).json()
+                self.client.post(base+'/jobs/'+job['job_id']+'/finish',headers=headers,json=dict(
+                    lease_id=job['lease_id'],status='succeeded',result={'content':json.dumps(output)})).raise_for_status()
+            panel.get_by_role('button',name='刷新进度').click()
+            expect(panel).to_contain_text('难找例子（原话：阅读材料）')
+            panel.get_by_role('button',name='启用这组分工').click()
+            expect(panel).to_contain_text('此模板曾启用')
+
     def test_failed_job_shows_owner_heartbeat_and_retries_once(self):
         self.create()
         base = '/api/projects/1/bots'

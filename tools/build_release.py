@@ -6,6 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = '''
+documents/选题工作台完整需求单.md tests/test_local_deployment.py tests/test_topic_grouping.py
 peer_report.py web/peer-report.js tests/test_peer_report.py tests/peer_report_browser.py
 stage_bots.py stage_playbook.py tools/model_stage_worker.py web/stage-bots.js documents/阶段助手接入.md
 tests/stage_bots_browser.py tests/test_stage_bots.py tests/test_model_stage_worker.py

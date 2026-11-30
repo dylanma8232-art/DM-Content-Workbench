@@ -7,6 +7,21 @@ from test_workbench import WorkbenchFixture
 
 
 class WorkflowSettingsTests(WorkbenchFixture):
+    def test_topic_preference_preview_preserves_original_and_project_scope(self):
+        content = '\n'.join(['名称,正文', '财报,甲公司的营收数字。', '剪辑成本,如何降低工作成本？'])
+        run = self.client.post('/api/runs', json={**self.form, 'content': content}).json()['id']
+        path = f'/api/runs/{run}'
+        for stage in (1, 2):
+            self.client.post(path + '/advance', json={'stage': stage}).raise_for_status()
+        snapshot = self.client.get(path).json()
+        rules = {'preferred_angles': '剪辑成本', 'avoid_angles': '财报', 'run_id': run}
+        preview = self.client.post('/api/projects/1/angle-preview', json=rules)
+        preview.raise_for_status()
+        self.assertEqual(preview.json()['candidates'][0]['matches'], [['剪辑成本'], []])
+        self.assertEqual(self.client.get(path).json(), snapshot)
+        other = self.client.post('/api/projects', json={'name': '另一个栏目'}).json()['id']
+        self.assertEqual(self.client.post(f'/api/projects/{other}/angle-preview', json=rules).status_code, 404)
+
     def test_project_source_and_title_filters(self):
         self.client.put('/api/projects/1', json={'require_source_url': True, 'exclude_title_terms': '官方公告'}).raise_for_status()
         form = {**self.form, 'content': '\n'.join(['名称,正文,链接', '官方公告,发布新版,https://example.org/news', '问题,如何操作,', '实测,测试成功,https://example.org/test'])}

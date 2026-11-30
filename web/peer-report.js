@@ -67,6 +67,55 @@
     link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer';
     return link;
   }
+  function reviewEditor(row) {
+    const project = projectId;
+    const path = '/api/projects/'+project+'/peer-report/answer-review';
+    const ref = {url:row.url,reader:row.reader,quote:row.quote};
+    const editor = element('details');
+    editor.append(element('summary','核对父帖是否已回答'));
+    const content = element('div');
+    editor.append(content);
+    editor.ontoggle = async () => {
+      if (!editor.open) return;
+      content.textContent = '正在读取父帖与已保存判断…';
+      try {
+        const review = await api(path,'POST',ref);
+        if (!editor.open || !editor.isConnected || project !== projectId) return;
+        content.replaceChildren();
+        if (review.stale) content.append(element('p','父帖材料已变化，请重新核对上次判断。'));
+        if (review.limitation) content.append(element('p',review.limitation+'。目前只能保存为待核对。'));
+        for (const text of review.texts) content.append(element('p',text));
+        const label = element('label','正文是否已回答');
+        const select = element('select');
+        for (const verdict of ['待核对','已答','部分','未找到']) {
+          const option = new Option(verdict,verdict);
+          option.disabled = !!review.limitation && verdict !== '待核对';
+          select.add(option);
+        }
+        select.value = review.verdict;
+        label.append(select);
+        const citation = element('label','正文证据（已答或部分须摘录原句）');
+        const evidence = element('textarea');
+        evidence.maxLength = 2000;
+        evidence.value = review.evidence;
+        citation.append(evidence);
+        const save = element('button','保存判断');
+        save.type = 'button';
+        const note = element('p','「未找到」仅指本次已采到的父帖文本。');
+        note.setAttribute('role','status');
+        save.onclick = async () => {
+          save.disabled = true;
+          try {
+            const saved = await api(path,'PUT',{...ref,version:review.version,verdict:select.value,evidence:evidence.value});
+            note.textContent = '已保存：'+saved.verdict;
+          } catch (error) { note.textContent = error.message; }
+          finally { save.disabled = false; }
+        };
+        content.append(label,citation,save,note);
+      } catch (error) { content.textContent = error.message; }
+    };
+    return editor;
+  }
   function quotes(section,title,rows,empty,showProblem=false) {
     const group = element('details');
     group.append(element('summary',title));
@@ -76,6 +125,7 @@
       if (showProblem && row.problem !== row.quote) item.append(element('strong',row.problem),element('br'));
       item.append(document.createTextNode('“'+row.quote+'” · '+(row.reader || '未署名读者')+' · '+row.day+' '),sourceLink(row.url,'查看评论所在作品'));
       group.append(item);
+      group.append(reviewEditor(row));
     }
     section.append(group);
   }
@@ -83,9 +133,21 @@
     results.append(element('p',report.start+' 至 '+report.end+' · 每类最多展示 '+report.sample_limit+' 条样本。'));
     const summary = element('ul');
     for (const account of report.accounts) {
-      summary.append(element('li',account.label+'：'+account.work_count+' 部入库作品，'+account.comment_count+' 条已收录评论'));
+      summary.append(element('li',account.label+'：'+account.work_count+' 部入库作品，'+account.comment_count+' 条已收录评论；其中 '+account.missing_openings+' 部作品缺可引用正文。'));
     }
     results.append(summary);
+    const recurring = element('details');
+    recurring.append(element('summary','哪些问题在多个账号下反复出现？'),element('p','同一日期范围内，至少两个所选账号出现相同问题句。忽略标点、空格及大小写，每个账号展示一条原话；账号数不代表独立读者数。'));
+    if (!report.repeated.length) recurring.append(element('p','当前样本没有符合条件的跨账号问题。'));
+    for (const group of report.repeated) {
+      recurring.append(element('strong',group.length+' 个账号出现相同问题'));
+      for (const sample of group) {
+        const item = element('p',sample.day+' · “'+sample.quote+'” ');
+        item.append(sourceLink(sample.url,sample.account+' 的父帖'));
+        recurring.append(item);
+      }
+    }
+    results.append(recurring);
     for (const account of report.accounts) {
       const section = element('section','','narrowCard');
       section.append(element('h3',account.label));

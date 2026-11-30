@@ -38,6 +38,47 @@
     return row;
   }
 
+  async function blind(project) {
+    const dialog = element('dialog');
+    dialog.setAttribute('aria-label', '选题盲选');
+    const close = element('button', '退出');
+    close.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    dialog.append(close, element('p', '正在准备本轮候选…'));
+    document.body.append(dialog);
+    dialog.showModal();
+    try {
+      const trial = await api(endpoint(project) + '/blind', 'POST', {});
+      if (!dialog.open) return;
+      dialog.replaceChildren(close, element('h2', '盲选已开始计时'), element('p', '按随机顺序展示。选择一个你愿意写的题，或选择今天都不写。'));
+      const options = element('fieldset');
+      const choose = (label, choice) => {
+        const button = element('button', label);
+        button.onclick = handle(async () => {
+          options.disabled = true;
+          try {
+            const result = await api(endpoint(project) + '/blind/' + trial.id, 'POST', {choice});
+            dialog.replaceChildren(close, element('p', (result.rank ? '所选题原排第 ' + result.rank : '本轮未选题') + '，用时 ' + result.seconds + ' 秒。'));
+          } finally { options.disabled = false; }
+        });
+        return button;
+      };
+      for (const topic of trial.cards) {
+        const evidence = element('ul');
+        evidence.append(...topic.evidence.map(quoteRow));
+        options.append(element('h3', topic.problem), element('p', topic.hook), element('p', topic.payoff), evidence);
+        for (const gap of topic.gaps) options.append(element('small', gap));
+        options.append(choose('选这条', topic.problem));
+      }
+      options.append(choose('今天都不写', null));
+      dialog.append(options);
+    } catch (error) { dialog.replaceChildren(close, element('p', error.message)); }
+  }
+
+  const blindEntry = element('button', '直接盲选并计时', 'ghost');
+  blindEntry.onclick = () => blind(projectId);
+  byId('readerSignalEntry').after(blindEntry);
+
   function daily(project) {
     const panel = element('section', '', 'workCard readerDaily');
     const body = element('div');
@@ -60,6 +101,25 @@
             card.append(line);
           }
           if (topic.evidence_summary) card.append(element('p', topic.evidence_summary, 'fieldHelp'));
+          if (topic.rank_reason) {
+            card.append(element('p', '排序依据：' + topic.rank_reason), element('p', topic.angle_source + ' · 优先角度：' + (topic.preferred_angles.join('、') || '未命中') + ' · 回避角度：' + (topic.avoided_angles.join('、') || '未命中')));
+            card.append(element('p', '待核实：' + (topic.gaps.join('；') || '已具备多处来源，仍需核对原文是否支持题目。')));
+          }
+          if (topic.previous_lock_day) {
+            const previous = element('details');
+            const list = element('ul');
+            list.append(...topic.previous_evidence.map(quoteRow));
+            previous.append(element('summary', '上次锁题 ' + topic.previous_lock_day + ' · 查看当时依据'), list);
+            for (const work of topic.previous_works || []) {
+              if (!work.url.startsWith('https://') && !work.url.startsWith('http://')) continue;
+              const link = element('a', '关联作品 · ' + work.title + ' · ' + work.account);
+              link.href = work.url;
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+              previous.append(link);
+            }
+            card.append(previous);
+          }
           if (topic.rule_version !== undefined) card.append(element('small', '批次 #' + topic.run_id + ' · 推荐规则 v' + topic.rule_version));
           for (const rule of topic.matched_rules || []) {
             card.append(element('p', '命中 v' + rule.version + '「' + rule.keyword + '」：' + directions[rule.direction]));
@@ -93,6 +153,13 @@
           return card;
         }
         for (const topic of data.shortlist) body.append(candidate(topic, false));
+        const trials = element('details');
+        trials.append(element('summary', '盲选计时记录'), element('p', '请从采集管理的「直接盲选并计时」开始，以免先看到今日排名。'));
+        for (const trial of data.blind_trials || []) {
+          const result = trial.rank ? trial.choice + ' · 原排第 ' + trial.rank : '今天都不写';
+          trials.append(element('p', trial.started.slice(0, 10) + ' · ' + result + ' · 用时 ' + trial.seconds + ' 秒 · 短名单 ' + trial.shortlist_size + ' / 候选 ' + trial.size));
+        }
+        body.append(trials);
         if (data.candidates.length > data.shortlist.length) {
           const pool = element('details');
           pool.append(element('summary', '查看全部候选（' + data.candidates.length + '）'));

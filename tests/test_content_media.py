@@ -191,6 +191,16 @@ class MediaTests(unittest.TestCase):
         vision.assert_not_called()
         self.assertNotIn('base64', json.dumps(result))
 
+    def test_saved_transcript_segments_reach_evidence_without_retranscription(self):
+        segments = [{'start': 0, 'end': 0.25, 'text': '原话'}]
+        item = {'media_kind': 'video', 'content_level': 'transcript', 'transcript_text': '原话',
+                'transcript_segments': segments, 'visual_frames': [{'time': 1, 'text': '画面', 'status': 'ready'}]}
+        with patch('content_media.collection_depth.media_text') as speech:
+            result = media.enrich_media('bilibili', item, self.deadline)
+        speech.assert_not_called()
+        self.assertEqual(result['segments'], segments)
+        self.assertEqual(result['transcript_segments'], segments)
+
     def test_cached_keyframe_can_be_reanalyzed_without_redownloading_video(self):
         cache=Mock()
         cache.get.return_value=(PNG,'image/png','a'*64)

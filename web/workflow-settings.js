@@ -20,6 +20,9 @@
       ['focus', '优先关注哪些词（选填）', 'text', '', 200, null, '例如填「成本」。分析时会优先摘出提到成本的句子。']
     ]},
     {id: 'topicConfig', title: '选题规则', fields: [
+      ['landing_view', '打开工作台先看什么', 'select', 'overview', [['overview', '账号运营总览'], ['topics', '今天的选题']], null, '从普通首页进入时使用。直接打开某个页面链接时仍进入对应页面。'],
+      ['preferred_angles', '希望多看的选题短语', 'textarea', '', 1000, null, '每行一个，例如「剪辑成本」。标题包含任意一行时提高优先级。'],
+      ['avoid_angles', '希望少看的选题短语', 'textarea', '', 1000, null, '每行一个，例如「融资公告」。命中时降低优先级，仍保留候选。'],
       ['topics', '按哪些主题合并素材（选填）', 'text', '', 500, null, '例如填「剪辑, 求职」。多份素材提到剪辑时，它们可以合成一个候选题。'],
       ['topic_limit', '每批最多推荐几个选题', 'number', 10, 1, 20, '默认最多出 10 个。可用素材少时，题目也会少。'],
       ['daily_topic_limit', '优先展示几个选题', 'number', 3, 1, 3, '默认先看前 3 个。点「查看全部候选」，其他题也能选。'],
@@ -135,6 +138,37 @@
         const engine = group.querySelector('[name="analysis_engine"]');
         engine.setAttribute('aria-describedby', engine.getAttribute('aria-describedby') + ' ' + status.id);
         group.append(status);
+      }
+      if (section.id === 'topicConfig') {
+        const batch = element('input');
+        batch.type = 'number';
+        batch.min = '1';
+        batch.placeholder = '留空使用最近已分析批次';
+        const label = element('label', '用哪个批次试选题偏好');
+        label.append(batch);
+        const preview = element('button', '预览候选顺序', 'secondary');
+        preview.type = 'button';
+        const report = element('div');
+        report.setAttribute('role', 'status');
+        preview.onclick = handle(async () => {
+          if (!batch.reportValidity()) return;
+          const owner = projectId;
+          const result = await api('/api/projects/' + owner + '/angle-preview', 'POST', {
+            run_id: batch.value ? Number(batch.value) : null,
+            preferred_angles: form.elements.preferred_angles.value, avoid_angles: form.elements.avoid_angles.value
+          });
+          if (owner !== projectId) return;
+          report.dataset.project = String(owner);
+          report.replaceChildren(element('p', result.name + ' · 按当前短语重排本批已有候选，共 ' + result.candidates.length + ' 条。'));
+          const list = element('ol');
+          for (const row of result.candidates) {
+            const [yes, no] = row.matches;
+            list.append(element('li', [row.title, yes.length && '优先：' + yes.join('、'), no.length && '少看：' + no.join('、')].filter(Boolean).join(' · ')));
+          }
+          report.append(list);
+        });
+        report.id = 'anglePreviewResult';
+        group.append(label, preview, report);
       }
       content.append(group);
     }

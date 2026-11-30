@@ -263,6 +263,13 @@
       const panel = element('details');
       panel.append(element('summary','作品复盘'));
       const records = target.metrics || [];
+      const stats = target.same_age;
+      if (stats) {
+        const metrics = item => '阅读／播放 ' + item.views + '、互动 ' + item.engagements;
+        panel.append(element('p', '发布后第 ' + stats.minutes + ' 分钟，同账号同平台历史作品 ' + stats.works + ' 篇。本篇' + metrics(records.at(-1)) + '。'));
+        if (stats.median) panel.append(element('p', '历史中位数：' + metrics(stats.median)));
+        panel.append(element('p', stats.without_highest ? '去掉一篇最高阅读／播放作品后，剩余 ' + (stats.works - 1) + ' 篇的中位数：' + metrics(stats.without_highest) : '同观察分钟的作品不足两篇，无法去掉最高值比较。'));
+      }
       if (target.due_windows?.length) row.append(element('p','待复盘：' + target.due_windows.map(h => h===24?'24 小时':'7 天').join('、') + '窗口尚无采样'));
       if (target.comparison) panel.append(element('p',target.comparison.works ? '同账号、同平台，相近发布时长（±20%）的历史作品 ' + target.comparison.works + ' 篇，平均阅读／播放 ' + target.comparison.views + '、互动 ' + target.comparison.engagements : '同账号相近发布时长暂无历史样本'));
       if (!records.length) panel.append(element('p','暂无作品数据，可按平台后台的作品明细回填。'));

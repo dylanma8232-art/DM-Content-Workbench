@@ -345,6 +345,15 @@ def _source_families(materials, ids):
     return len(families)
 
 
+def angle_matches(text, config):
+    folded = text.casefold()
+    matches = []
+    for field in ('preferred_angles', 'avoid_angles'):
+        phrases = dict.fromkeys(line.strip() for line in (config.get(field) or '').splitlines() if line.strip())
+        matches.append([phrase for phrase in phrases if phrase.casefold() in folded])
+    return tuple(matches)
+
+
 def rank_candidates(materials, insights, themes, config, base_candidates=None):
     originals = _materials(materials)
     limit = _integer(config, 'topic_limit', 1, 20)
@@ -370,6 +379,8 @@ def rank_candidates(materials, insights, themes, config, base_candidates=None):
         matched = sum(bool(evidence[i].get('matched')) for i in ids)
         partial = sum(bool(evidence[i].get('partial') or _partial(originals[i])) for i in ids)
         score = 3 * sources + len(ids) + 2 * matched - 2 * partial
+        preferred, avoided = angle_matches(str(candidate.get('title', '')), config)
+        score += 2 * (bool(preferred) - bool(avoided))
         if focus and focus in str(candidate.get('title', '')).casefold():
             score += 2
         result.append({**copy.deepcopy(candidate), 'ids': ids, 'score': score,

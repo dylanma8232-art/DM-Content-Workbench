@@ -110,6 +110,22 @@ class ReaderSignalTests(WorkbenchFixture):
         self.assertEqual(next_day['shortlist'], [])
         self.assertEqual(len(next_day['history']), 4)
 
+    def test_blind_snapshot_and_retry(self):
+        self.enterContext(patch('reader_signals.datetime.fromisoformat', side_effect=datetime.fromisoformat))
+        for title in ('教程', '趋势', '案例', '访谈'):
+            board = self.add('问题' + title, problem=title)
+        choice = board['candidates'][3]['problem']
+        trial = self.client.post(self.path + '/blind').json()
+        self.assertEqual({card['problem'] for card in trial['cards']}, {'教程','趋势','案例','访谈'})
+        self.assertFalse(any('rank_reason' in card for card in trial['cards']))
+        self.client.post(self.path + '/decision', json={'problem': choice, 'action': 'skip'}).raise_for_status()
+        self.clock.return_value += timedelta(seconds=42)
+        path = self.path + '/blind/' + trial['id']
+        for _ in range(2):
+            self.assertEqual(self.client.post(path,json={'choice':choice}).json(), {'rank':4,'seconds':42})
+        self.assertEqual(self.client.post(path,json={'choice':None}).status_code,409)
+        self.assertEqual(self.client.get(self.path).json()['blind_trials'][0]['size'],4)
+
     def test_twelve_candidates_across_batches_and_feedback(self):
         self.client.put('/api/projects/1', json={'topic_limit': 5}).raise_for_status()
         for number in range(2):
@@ -224,6 +240,14 @@ class ReaderSignalTests(WorkbenchFixture):
         self.assertIn('选择标准', comparison['payoff'])
         self.assertIn('哪一种', comparison['hook'])
         self.assertIn('第一步', tutorial['hook'])
+        payload['config'].update(preferred_angles='如何剪辑', avoid_angles='工具')
+        self.client.put('/api/projects/1', json={'preferred_angles':'工具'}).raise_for_status()
+        with app.database() as conn:
+            conn.execute('UPDATE runs SET payload=? WHERE id=?', (json.dumps(payload),run))
+        tutorial, comparison = self.client.get(self.path).json()['candidates']
+        self.assertEqual((tutorial['angle_source'], tutorial['preferred_angles']), ('批次快照',['如何剪辑']))
+        self.assertEqual(comparison['avoided_angles'], ['工具'])
+        self.assertTrue(comparison['gaps'])
 
     def test_decisions_restore_rollover_new_evidence_and_locks(self):
         def decide(problem, action):
@@ -300,6 +324,7 @@ class ReaderSignalTests(WorkbenchFixture):
         self.assertEqual((returned['problem'], returned['rule_version']), (first['problem'], 2))
         self.assertEqual(returned['matched_rules'], [{'version': 2, 'keyword': '甲', 'direction': 'demote'}])
         self.assertEqual([item['quote'] for item in returned['new_evidence']], ['出现新的使用限制'])
+        self.assertEqual(returned['previous_evidence'], snapshot['evidence'])
         self.assertEqual(board['history'], [snapshot | {'day': '2026-11-30'}])
         other = self.client.post('/api/projects', json={'name': '另一项目'}).json()['id']
         self.assertEqual(self.client.get(f'/api/projects/{other}/signals').json(), self.empty)

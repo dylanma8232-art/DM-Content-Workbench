@@ -382,10 +382,12 @@
         if (item.description_text && item.description_text !== item.original) content(detail, '作品简介', item.description_text);
         if (item.segments?.length) {
           const subtitles = node('details');
-          subtitles.append(node('summary', `带时间字幕（${item.segments.length} 段）`));
-          const stamp = value => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2,'0')}`;
-          for (const segment of item.segments) subtitles.append(node('p', `${stamp(segment.start)}–${stamp(segment.end)}　${segment.text}`));
+          const label = item.content_level === 'transcript' ? '带时间转写' : '带时间字幕';
+          subtitles.append(node('summary', label + '（' + item.segments.length + ' 段）'));
+          for (const segment of item.segments) subtitles.append(node('p', segmentTime(segment) + '　' + (segment?.text || '原句缺失')));
           detail.append(subtitles);
+        } else if (['subtitle', 'transcript'].includes(item.content_level)) {
+          detail.append(node('p', levels[item.content_level] + ' · 仅有全文，未保存有效的分段时间', 'fieldHelp'));
         }
       }
       if (item.processing_status) {
@@ -399,7 +401,7 @@
           if (analysis.steps?.length) content(detail, '内容步骤（AI 解析）', analysis.steps.map((step, i) => `${i + 1}. ${typeof step === 'string' ? step : step.text || ''}`).join('\n'));
           const evidence = node('details');
           evidence.append(node('summary', '查看解析依据'));
-          for (const row of item.evidence || []) evidence.append(node('p', `${row.id} · ${row.text || ''}`));
+          for (const row of item.evidence || []) evidence.append(node('p', evidenceLocation(item, row) + ' · ' + (row.text || '')));
           detail.append(evidence);
         }
         for (const asset of [...(item.image_assets || []), ...(item.frame_assets || [])]) {
@@ -407,7 +409,7 @@
           const figure = node('figure', '', 'collectionImage');
           const image = node('img');
           image.src = `/api/projects/${encodeURIComponent(page.project)}/collection-images/${asset.id}`;
-          const caption = asset.time != null ? `视频采样关键帧 · ${Math.floor(asset.time / 60)}:${String(Math.floor(asset.time % 60)).padStart(2, '0')}` : `原图 ${asset.index} · 按作品中的顺序保存`;
+          const caption = item.frame_assets?.includes(asset) ? '视频采样关键帧 · ' + (stamp(asset.time) || '未保存采样时间') : `原图 ${asset.index} · 按作品中的顺序保存`;
           image.alt = caption; image.loading = 'lazy';
           figure.append(image, node('figcaption', caption));
           detail.append(figure);
@@ -417,7 +419,7 @@
         if (item.visual_frames?.length) {
           const frames = node('details');
           frames.append(node('summary', `视频画面记录（${item.visual_frames.length} 个采样时间点）`));
-          for (const frame of item.visual_frames) frames.append(node('p', `${Math.floor(frame.time / 60)}:${String(Math.floor(frame.time % 60)).padStart(2, '0')} · ${frame.text || '画面尚未解析'}`));
+          for (const frame of item.visual_frames) frames.append(node('p', (stamp(frame.time) || '未保存采样时间') + ' · ' + (frame.text || '画面尚未解析')));
           detail.append(frames);
         }
       }
@@ -467,6 +469,33 @@
     }
   }
 
+  function stamp(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return '';
+    const millis = Math.round(seconds * 1000);
+    const fraction = String(millis % 1000).padStart(3, '0').replace(/0+$/, '');
+    return Math.floor(millis / 60000) + ':' + String(Math.floor(millis / 1000) % 60).padStart(2, '0') + (fraction ? '.' + fraction : '');
+  }
+
+  function segmentTime(segment) {
+    const start = stamp(segment?.start);
+    if (!start) return '未保存有效开始时间';
+    return segment.end > segment.start && stamp(segment.end) ? start + '–' + stamp(segment.end) : start + '（结束时间缺失或无效）';
+  }
+
+  function evidenceLocation(item, row) {
+    const [kind, ordinal] = row.id.split(':');
+    const speech = item.content_level === 'transcript' ? '音频转写' : '视频字幕';
+    if (kind === 'subtitle' || kind === 'frame') {
+      const frame = kind === 'frame';
+      const record = (frame ? item.visual_frames : item.segments)?.[Number(ordinal) - 1];
+      const source = row.id + ' · ' + (frame ? '视频关键帧' : speech);
+      if (!record || !row.text || !record.text?.startsWith(row.text)) return source + ' · 原始片段无法核对，时间待复核';
+      return source + ' · ' + (frame ? stamp(record.time) || '未保存采样时间' : segmentTime(record));
+    }
+    if (kind === 'body') return ['transcript','subtitle'].includes(item.content_level) ? speech + '全文 · 引用未关联具体时间段' : '作品正文';
+    return row.id;
+  }
+
   function claimEvidence(page, item, claim) {
     const fold = node('details', '', 'lib-evidence');
     const ids = claim.evidence_ids || [];
@@ -483,8 +512,8 @@
       const field = {image:'image_texts', image_view:'image_observations', frame:'visual_frames', subtitle:'segments'}[kind];
       const record = item[field]?.[Number(ordinal) - 1];
       const time = record?.time ?? record?.start;
-      fold.append(node('small', id + (Number.isFinite(time) ? ' · ' + Math.floor(time / 60) + ':' + String(Math.floor(time % 60)).padStart(2, '0') : '')), node('blockquote', row.text));
-      const asset = kind === 'frame' ? item.frame_assets?.find(asset => time != null && asset.time === time)
+      fold.append(node('small', evidenceLocation(item, row)), node('blockquote', row.text));
+      const asset = kind === 'frame' ? item.frame_assets?.find(asset => stamp(time) && asset.time === time && record?.text?.startsWith(row.text))
         : ['image','image_view'].includes(kind) && item.image_assets?.find(asset => record?.index != null && asset.index === record.index);
       if (asset && /^[a-f0-9]{64}$/.test(asset.id)) {
         const image = node('img');

@@ -1,4 +1,44 @@
 (() => {
+  document.addEventListener('DOMContentLoaded', () => {
+    const group = byId('cleaningConfig');
+    if (!group) return;
+    const preview = element('button','用本项目最近一批素材预览');
+    preview.type = 'button';
+    const result = element('div');
+    result.setAttribute('aria-live','polite');
+    group.append(preview,result);
+    let revision = 0;
+    function reset() {
+      revision++;
+      preview.disabled = false;
+      result.replaceChildren();
+    }
+    group.addEventListener('input',reset);
+    byId('project').addEventListener('change',reset);
+    preview.onclick = async () => {
+      const project = projectId;
+      const request = ++revision;
+      const rules = {};
+      for (const field of group.querySelectorAll('[name]')) {
+        if (!field.reportValidity()) return;
+        rules[field.name] = field.type === 'checkbox' ? field.checked : field.type === 'number' ? field.valueAsNumber : field.value;
+      }
+      preview.disabled = true;
+      result.textContent = '正在试算…';
+      try {
+        const data = await api('/api/projects/'+project+'/cleaning-preview','POST',rules);
+        if (request !== revision || project !== projectId) return;
+        result.textContent = data.rows.length ? '批次 '+data.run_id+'「'+data.name+'」前 '+data.rows.length+' 条，按当前填写的内置规则试算。文字最多显示 300 字。' : '本项目暂无可预览素材。';
+        for (const row of data.rows) {
+          const sample = element('details');
+          sample.append(element('summary','#'+row.id+' '+row.title+' · '+row.reason+(row.same_as ? '（与 #'+row.same_as+' 重复）' : '')),
+            element('p','原文：'+row.before),element('p','处理后：'+row.after));
+          result.append(sample);
+        }
+      } catch (error) { if (request === revision && project === projectId) result.textContent = error.message; }
+      finally { if (request === revision) preview.disabled = false; }
+    };
+  });
   const local=byId('connectLocalProcessing');
   const custom=byId('customProcessing');
   const toggle=byId('showCustomProcessing');

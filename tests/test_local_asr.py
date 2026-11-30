@@ -110,6 +110,15 @@ class LocalASRTests(unittest.TestCase):
         self.whisper.transcribe.return_value = {"text": "", "segments": [], "language": "en"}
         self.assertEqual(local_asr.transcribe(str(self.audio)), {"text": "", "segments": [], "language": "en"})
 
+    def test_invalid_timestamps_do_not_discard_text_or_valid_segments(self):
+        rows = [None, {}, {'start': False, 'end': 1}, {'start': 0, 'end': float('inf')},
+                {'start': 4, 'end': 1}, {'start': '0', 'end': '0.5'}]
+        self.whisper.transcribe.return_value = {'text': 'speech', 'language': 'en', 'segments': [
+            dict(row, text='speech') if isinstance(row, dict) else row for row in rows]}
+        self.assertEqual(local_asr.transcribe(str(self.audio))['segments'], [{'start': 0, 'end': .5, 'text': 'speech'}])
+        del self.whisper.transcribe.return_value['segments']
+        self.assertEqual(local_asr.transcribe(str(self.audio)), {'text': 'speech', 'language': 'en', 'segments': []})
+
     def test_missing_dependency_explained(self):
         with patch.object(local_asr.importlib, "import_module", side_effect=ModuleNotFoundError("mlx_whisper")):
             with self.assertRaisesRegex(RuntimeError, "requires mlx-whisper"):

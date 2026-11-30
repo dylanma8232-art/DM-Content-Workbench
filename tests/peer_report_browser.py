@@ -5,6 +5,18 @@ from test_peer_report import PeerSamples
 
 
 class PeerReportBrowserTests(PeerSamples, LocalBrowserFixture):
+    def test_editor_can_preview_unsaved_cleaning_rules(self):
+        self.create()
+        with self.workspace() as page:
+            page.evaluate("openConfigSection('cleaningConfig')")
+            group = page.locator('#cleaningConfig')
+            button = group.get_by_role('button',name='用本项目最近一批素材预览')
+            button.click()
+            expect(group.locator('summary').filter(has_text='正文重复')).to_have_count(1)
+            group.locator('[name=min_length]').fill('100')
+            button.click()
+            expect(group.locator('summary').filter(has_text='低于最短正文长度')).to_have_count(2)
+
     def test_compare_filter_and_trace_at_320px(self):
         self.create()
         self.sample('alice','111'); self.sample('bob','222'); self.sample('carol','333')
@@ -23,9 +35,15 @@ class PeerReportBrowserTests(PeerSamples, LocalBrowserFixture):
             expect(card.get_by_role('link',name='作品 111')).to_have_attribute('href','https://x.com/alice/status/111')
             expect(card).to_contain_text('先把第一行字幕放大')
             gaps = card.locator('details').filter(has=page.locator('summary',has_text='内容空缺'))
-            gaps.locator('summary').click()
+            gaps.locator(':scope > summary').click()
             expect(gaps).to_contain_text('能不能补一个放大教程')
             expect(gaps.get_by_role('link')).to_have_attribute('href','https://x.com/alice/status/111')
+            gaps.get_by_text('核对父帖是否已回答',exact=True).click()
+            gaps.get_by_role('combobox',name='正文是否已回答').click()
+            page.get_by_role('option',name='部分',exact=True).click()
+            gaps.get_by_label('正文证据',exact=False).fill('第一行字幕放大')
+            gaps.get_by_role('button',name='保存判断').click()
+            expect(gaps.get_by_role('status')).to_have_text('已保存：部分')
             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
             panel.get_by_label('起始入库日期').fill('2001-01-01')
             panel.get_by_label('截止入库日期').fill('2001-01-31')

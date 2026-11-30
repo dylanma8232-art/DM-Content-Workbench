@@ -304,6 +304,9 @@ class Project(BaseModel):
 
 
 class Rules(BaseModel):
+    landing_view: Literal['overview', 'topics'] = 'overview'
+    preferred_angles: str = Field(default='', max_length=1000)
+    avoid_angles: str = Field(default='', max_length=1000)
     focus: str = Field(default="", max_length=200)
     min_length: int = Field(default=1, ge=1, le=10000)
     audience: str = Field(default="", max_length=200)
@@ -723,6 +726,38 @@ def save_rules(project_id: int, rules: Rules):
     return rules
 
 
+class AnglePreview(BaseModel):
+    run_id: int | None = Field(default=None, ge=1)
+    preferred_angles: str = Field(default='', max_length=1000)
+    avoid_angles: str = Field(default='', max_length=1000)
+
+
+@app.post('/api/projects/{project_id}/angle-preview')
+def preview_angles(project_id: int, form: AnglePreview):
+    with database() as conn:
+        project_settings(conn, project_id)
+        row = conn.execute('SELECT id,name,payload FROM runs WHERE project_id=? AND stage>=3 '
+                           'AND (? IS NULL OR id=?) ORDER BY id DESC LIMIT 1',
+                           (project_id, form.run_id, form.run_id)).fetchone()
+        if row is None:
+            raise HTTPException(404, '请先选择本项目中已完成分析的批次')
+        data = json.loads(row['payload'])
+        candidates = data.get('recommendations') or []
+        config = {**data['config'], **form.model_dump(exclude={'run_id'})}
+        entries = []
+        for item in candidates:
+            title = item['title']
+            matches = workflow_engine.angle_matches(title, config)
+            prior = workflow_engine.angle_matches(title, data['config'])
+            delta = 2 * (bool(matches[0]) - bool(matches[1]))
+            base = item.get('score', 0)
+            if 'score' in item:
+                base -= 2 * (bool(prior[0]) - bool(prior[1]))
+            entries.append({'title': title, 'matches': matches, 'score': base + delta})
+        return {'run_id': row['id'], 'name': row['name'],
+                'candidates': sorted(entries, key=lambda entry: -entry['score'])}
+
+
 def insert_run(conn, name, config, materials, **extra):
     defaults = project_settings(conn, config.get("project_id", 1))
     payload = {"config": {**defaults, **config}, "materials": materials, **extra}
@@ -936,7 +971,9 @@ def extract_file(file: UploadFile):
             if row["body"]
         ]
     else:
-        rows = [{"title": filename, "body": extraction.transcript(content, suffix)}]
+        speech = extraction.transcript(content, suffix, with_segments=True)
+        rows = [{"title": filename, "body": speech["text"], "content_level": "transcript",
+                 "segments": speech["segments"], "language": speech["language"]}]
     if not rows or not all(
         isinstance(row["body"], str) and row["body"].strip() for row in rows
     ):

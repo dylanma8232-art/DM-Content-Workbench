@@ -183,6 +183,29 @@ class ExtensionTests(WorkbenchFixture):
             )
         self.assertIn("转写所得材料", response.json()["content"])
 
+    @skipUnless(shutil.which('ffmpeg'), 'FFmpeg required')
+    def test_segment_request_can_fall_back_to_text_only(self):
+        from extraction import transcript
+
+        audio = io.BytesIO()
+        with wave.open(audio, 'wb') as stream:
+            stream.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            stream.writeframes(bytes(3200))
+        attempts = []
+
+        def respond(url, files, data, **kwargs):
+            attempts.append((dict(data), files['file'][1].read()))
+            request = httpx.Request('POST', url)
+            if 'response_format' in data:
+                return httpx.Response(400, request=request, text='Unsupported response_format')
+            return httpx.Response(200, request=request, json={'text': '原话'})
+
+        with patch.dict(os.environ, {'DM_ASR_BASE_URL': 'https://example.org/v1', 'DM_ASR_MODEL': 'test'}), patch('extraction.httpx.post', side_effect=respond):
+            self.assertEqual(transcript(audio.getvalue(), '.wav', with_segments=True), {'text': '原话', 'segments': [], 'language': ''})
+        self.assertEqual([fields for fields, audio_bytes in attempts], [{'model': 'test', 'response_format': 'verbose_json'}, {'model': 'test'}])
+        self.assertTrue(attempts[0][1])
+        self.assertEqual(attempts[0][1], attempts[1][1])
+
     def test_cross_source_recommendation_and_review_version(self):
         self.client.put(
             "/api/projects/1", json={"topics": "开放时间"}

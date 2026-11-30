@@ -122,6 +122,7 @@
           const sample = element('a', candidate.title || '查看原作');
           Object.assign(sample, {href: candidate.url, target: '_blank', rel: 'noopener noreferrer'});
           row.append(element('strong', candidate.author + ' · ' + candidate.count + ' 部作品'), sample);
+          row.append(element('p', '推荐依据：在话题「' + task.query + '」的已收录样本中出现 ' + candidate.count + ' 部不同作品。按作品数排序，点击原作可核对是否同赛道。'));
           if (candidate.task_id) {
             row.append(button('查看已有账号任务', () => window.collectionTasks.focusTask(candidate.task_id), 'ghost'));
           } else {
@@ -129,6 +130,7 @@
               if (!current(ctx) || ctx.creating) return;
               fields.platform.value = task.platform;
               fields.mode.value = 'account';
+              fields.signal_lane.value = 'peer';
               fields.query.value = candidate.query;
               syncPlatformPicker(form);
               updateQueryLabel();
@@ -151,6 +153,7 @@
     const taskId = focused.closest('#taskList article')?.dataset.taskId;
     const pagerFocus = focused.closest('#taskList nav') && focused.textContent;
     list.replaceChildren();
+    if (ctx.laneCounts) list.append(element('p', '项目采集任务 · ' + Object.entries(lanes).map(([id,name]) => name + ' ' + (ctx.laneCounts[id] || 0)).join(' · ')));
     if (!ctx.tasks.length) list.append(element('p', '当前项目还没有平台采集任务。', 'cardHint'));
     for (const task of ctx.tasks) {
       const row = element('article', '', 'sourceItem');
@@ -163,11 +166,12 @@
         element('p', `${task.mode === 'topic' ? '话题' : '账号'} · 每次最多 ${task.limit} 件作品 · 每件最多 ${task.comment_limit ?? 20} 条评论 · ${task.minutes ? (task.minutes % 60 ? `每 ${task.minutes} 分钟` : `每 ${task.minutes / 60} 小时`) : '手动采集'}`, 'cardHintInline'),
         element('p', `最近采集：${statuses[task.status] || '等待采集'}${task.message ? ' · ' + task.message : ''}`, 'sourceStatus'));
       const actions = element('div', '', 'formActions');
+      row.append(element('p', '采集方向：' + lanes[task.signal_lane], 'cardHintInline'));
       const receipt = task.result;
       if (receipt?.received != null) row.append(element('p',
         `读取 ${receipt.received} · 本批收录 ${receipt.imported} · 来源新增 ${receipt.source_added} / 更新 ${receipt.source_updated} / 重复 ${receipt.source_duplicates ?? receipt.duplicates} · 跳过低质量 ${receipt.skipped_quality ?? 0} · 当前缺项 ${task.batch_partial}`, 'cardHintInline'));
       if (receipt?.coverage) {
-        const counts = Object.entries(receipt.coverage).map(([part, value]) => part + ' ' + value.available + '/' + value.total);
+        const counts = Object.entries(receipt.coverage).map(([part, value]) => part + ' ' + value.available + '/' + value.total + '（缺 ' + (value.total-value.available) + '）');
         if (counts.length) row.append(element('p', '本轮取得 / 适用素材数 · ' + counts.join(' · '), 'cardHintInline'));
       }
       if (receipt?.comment_feedback?.length) {
@@ -175,6 +179,7 @@
         details.append(element('summary','查看每件作品的评论采集结果'));
         for (const work of receipt.comment_feedback) {
           details.append(element('p',work.title+' · '+work.count+'/'+work.limit+' 条评论'+(work.reason ? ' · '+work.reason : '')));
+          if (work.new != null) details.append(element('p','本方向本轮去重实收 '+work.observed+' 条，其中首次收录 '+work.new+' 条，以前收过 '+work.seen+' 条。'));
         }
         row.append(details);
       }
@@ -239,6 +244,7 @@
       const data = await api(ctx.path + '?' + params);
       if (!current(ctx) || ctx.version !== version) return;
       ctx.tasks = data.tasks;
+      ctx.laneCounts = data.lane_counts;
       ctx.offset = data.offset;
       ctx.total = data.total;
       byId('refreshTasks').hidden = !ctx.tasks.length;

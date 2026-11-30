@@ -5,6 +5,20 @@ from test_workbench import WorkbenchFixture
 
 
 class PublishingTests(WorkbenchFixture):
+    def test_same_minute_median_and_remove_highest_work(self):
+        base = '/api/projects/1/publishing'
+        for day, views, minutes in [(1,10,0),(2,20,0),(3,1000,0),(4,800,1),(5,35,0)]:
+            post = self.client.post(base, data={'request_id':str(uuid4()),'title':'关联作品','body':'正文',
+                'targets':json.dumps([{'platform':'x','account':'主号'}])}).json()
+            path = base + '/targets/' + str(post['targets'][0]['id'])
+            self.client.post(path,json={'status':'published','url':f'https://example.org/{day}',
+                'published_at':f'2026-01-{day:02}T00:00:00Z'}).raise_for_status()
+            self.client.put(path+'/metrics',json={'sampled':f'2026-01-{day+1:02}T00:{minutes:02}:00Z',
+                'views':views,'engagements':day,'source':'后台'}).raise_for_status()
+        stats = self.client.get(base).json()['posts'][0]['targets'][0]['same_age']
+        self.assertEqual(stats,dict(minutes=1440,works=3,median=dict(views=20,engagements=2),
+                                   without_highest=dict(views=15,engagements=1.5)))
+
     def test_project_scoped_media_and_per_account_receipts(self):
         base = '/api/projects/1/publishing'
         other = self.client.post('/api/projects', json={'name': '另一项目'}).json()['id']

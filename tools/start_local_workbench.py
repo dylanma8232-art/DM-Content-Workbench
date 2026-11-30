@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def get(url):
     try:
-        response = httpx.get(url, timeout=2)
+        response = httpx.get(url, timeout=2, trust_env=False)
         if response.status_code == 200:
             return response.json()
     except (httpx.HTTPError, ValueError):
@@ -35,7 +35,7 @@ def start_service(folder, name, python, application, port, health_path, matches)
     log_path = folder / f'{name}-service.log'
     with log_path.open('ab') as log:
         process = subprocess.Popen([str(python), '-m', 'uvicorn', application,
-            '--host', '127.0.0.1', '--port', str(port), '--workers', '1'],
+            '--host', '127.0.0.1', '--port', str(port), '--workers', '1', '--no-proxy-headers'],
             cwd=ROOT, env=os.environ.copy(), stdout=log, stderr=log, start_new_session=os.name != 'nt')
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:

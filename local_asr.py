@@ -3,6 +3,7 @@
 import gc
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -46,6 +47,22 @@ def _model_source(model_id: str) -> str:
     return model_id
 
 
+def timed_segments(rows):
+    segments = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get('text'), str) or not row['text'].strip():
+            continue
+        try:
+            if isinstance(row['start'], bool) or isinstance(row['end'], bool):
+                continue
+            start, end = float(row['start']), float(row['end'])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if 0 <= start < end and math.isfinite(end):
+            segments.append({'start': start, 'end': end, 'text': row['text']})
+    return segments
+
+
 def transcribe(path: str, model_id: str = DEFAULT_MODEL) -> dict:
     """Transcribe a local file of at most 25 MiB, detecting its language.
 
@@ -72,11 +89,7 @@ def transcribe(path: str, model_id: str = DEFAULT_MODEL) -> dict:
         )
         return {
             "text": result["text"],
-            "segments": [
-                {"start": float(segment["start"]), "end": float(segment["end"]),
-                 "text": segment["text"]}
-                for segment in result["segments"]
-            ],
+            "segments": timed_segments(result.get('segments')),
             "language": result["language"],
         }
 

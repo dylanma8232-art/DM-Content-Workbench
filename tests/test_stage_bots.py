@@ -2,7 +2,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 import app
-from stage_playbook import BRIEFS, RULE_FIELDS
+from stage_playbook import BRIEFS, RULE_FIELDS, SOURCE_STRATEGIES
 from test_workbench import WorkbenchFixture
 
 
@@ -63,6 +63,80 @@ class StageBotTests(WorkbenchFixture):
         topic = self.client.get('/api/projects/1/library/topics').json()['items'][0]
         for field in ('hook','payoff','reason'):
             self.assertEqual(candidate[field],topic[field])
+
+    def test_trial_isolated_retry_and_activate(self):
+        run = self.create()
+        self.client.put('/api/projects/1',json={'preferred_angles':'比较','avoid_angles':'宣传'}).raise_for_status()
+        for stage in ('collection','topic','cleaning','analysis'):
+            self.bind(stage)
+        for stage in ('cleaning','analysis'):
+            self.client.put(self.base+'/admin/bindings/'+stage,json=dict(bot_id=None,instruction='试跑说明')).raise_for_status()
+        before = self.client.get(f'/api/runs/{run}').json()
+        bindings = self.client.get(self.base+'/admin').json()['bindings']
+        params = dict(run_id=run,material_id=2,cleaning='cleaning',analysis='analysis')
+        self.assertEqual(422,self.client.post(self.base+'/trials',json=dict(params,material_id=99)).status_code)
+        trial = self.client.post(self.base+'/trials',json=params).json()['trial_id']
+        activate = self.base+'/trials/'+trial+'/activate'
+        self.assertEqual(409,self.client.post(activate).status_code)
+        clean = self.pull('cleaning').json()
+        source = clean['payload']['input']
+        self.assertEqual([2],[row['id'] for row in source['materials']])
+        self.assertIsNone(clean['run_id'])
+        self.assertEqual(('比较','宣传'),tuple(source['project_profile'][key] for key in ('preferred_angles','avoid_angles')))
+        output = {'cleaned':[dict(id=2,reason='保留',body='清洗正文')]}
+        for _ in range(2): self.finish(clean,output).raise_for_status()
+        job = self.pull('analysis').json()
+        self.assertEqual('other',job['payload']['input']['analysis_strategy']['source'])
+        path = self.base+'/jobs/'+job['job_id']
+        self.client.post(path+'/finish',headers={'Authorization':'Bearer token-analysis'},json=dict(
+            lease_id=job['lease_id'],status='failed',error={'code':'provider_timeout'})).raise_for_status()
+        self.assertEqual(self.client.post(path+'/retry').json()['job_id'],self.client.post(path+'/retry').json()['job_id'])
+        retry = self.pull('analysis').json()
+        self.assertEqual(job['payload'],retry['payload'])
+        self.assertEqual(204,self.pull('cleaning').status_code)
+        self.assertEqual(422,self.finish(retry,{'insights':[dict(id=2,quote='清洗正文',pain_point='例子少')]}).status_code)
+        self.finish(retry,{'insights':[dict(id=2,quote='阅读材料',pain_point='例子少')]}).raise_for_status()
+        self.assertEqual(before,self.client.get(f'/api/runs/{run}').json())
+        self.assertEqual(bindings,self.client.get(self.base+'/admin').json()['bindings'])
+        self.assertEqual(204,self.pull('topic').status_code)
+        self.assertEqual(3,len(self.client.get(self.base+'/jobs').json()['jobs']))
+        for _ in range(2): self.client.post(activate).raise_for_status()
+        self.assertEqual([None,'cleaning','analysis',None],[row['bot_id'] for row in self.client.get(self.base+'/admin').json()['bindings']])
+
+    def test_production_analysis_routes_by_batch_source(self):
+        self.bind('analysis')
+        for lane in SOURCE_STRATEGIES:
+            with self.subTest(lane=lane):
+                run = self.create()
+                self.client.post(f'/api/runs/{run}/advance',json={'stage':1}).raise_for_status()
+                with app.database() as conn:
+                    data = json.loads(conn.execute('SELECT payload FROM runs WHERE id=?',(run,)).fetchone()[0])
+                    if lane=='subscription':
+                        data['config']['source_id'] = 10
+                    elif lane!='other':
+                        data['config']['signal_lane'] = lane
+                    conn.execute('UPDATE runs SET payload=? WHERE id=?',(json.dumps(data),run))
+                self.client.post(self.base+'/jobs',json=dict(stage_id='analysis',run_id=run)).raise_for_status()
+                job = self.pull('analysis').json()
+                self.assertEqual(dict(source=lane,instruction=SOURCE_STRATEGIES[lane]),job['payload']['input']['analysis_strategy'])
+                self.finish(job,{'insights':[]}).raise_for_status()
+
+    def test_trial_requires_evidence_and_keeps_newer_settings(self):
+        run = self.create()
+        for stage in ('cleaning','analysis'):
+            self.bind(stage)
+        other_project = self.client.post('/api/projects',json={'name':'另一项目'}).json()['id']
+        other = f'/api/projects/{other_project}/bots'
+        self.client.put(other+'/admin/demo',json=dict(name='其他助手',enabled=True,worker_token='other')).raise_for_status()
+        params = dict(run_id=run,material_id=1,cleaning='cleaning',analysis='analysis')
+        self.assertEqual(404,self.client.post(other+'/trials',json=dict(params,cleaning='demo',analysis='demo')).status_code)
+        for insights in ([],[dict(id=1,pain_point='难找例子',quote='阅读材料')]):
+            trial = self.client.post(self.base+'/trials',json=params).json()['trial_id']
+            self.finish(self.pull('cleaning').json(),{'cleaned':[dict(id=1,reason='保留',body='阅读材料')]}).raise_for_status()
+            self.finish(self.pull('analysis').json(),dict(insights=insights)).raise_for_status()
+            if insights:
+                self.client.put(self.base+'/admin/bindings/analysis',json=dict(bot_id=None,instruction='刚保存的新说明')).raise_for_status()
+            self.assertEqual(409,self.client.post(self.base+'/trials/'+trial+'/activate').status_code)
 
     def test_analysis_without_topic_worker_and_stale_lease(self):
         self.bind('analysis')

@@ -323,7 +323,7 @@ def enrich_media(platform, item, deadline, cache=None):
                 speech = collection_depth.media_text(dict(item), deadline)
             if speech.get('content_level') in ('subtitle', 'transcript') and (speech.get('body') or '').strip():
                 result['transcript_text'] = speech['body']
-                result['transcript_segments'] = speech.get('segments', [])
+                result['segments'] = result['transcript_segments'] = speech.get('segments') or []
                 if item.get('content_level') not in ('subtitle', 'transcript'):
                     result['description_text'] = item.get('body', '')
                     for key in ('body', 'segments', 'content_level', 'depth_status', 'detail_source'):

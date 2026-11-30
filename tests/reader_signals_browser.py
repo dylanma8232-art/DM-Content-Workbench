@@ -7,6 +7,20 @@ from test_reader_signals import create_publication_review
 
 
 class ReaderSignalBrowserTests(LocalBrowserFixture):
+    def test_blind_from_collection_and_read_result(self):
+        self.create()
+        self.client.post('/api/projects/1/signals',json={'lane':'own','quote':'如何选题？'}).raise_for_status()
+        with self.workspace() as page:
+            page.locator('#channelNav').click()
+            page.get_by_role('button',name='直接盲选并计时').click()
+            dialog = page.get_by_role('dialog',name='选题盲选')
+            dialog.get_by_role('button',name='选这条').click()
+            expect(dialog).to_contain_text('所选题原排第 1')
+            dialog.get_by_role('button',name='退出').click()
+            page.locator('#topicsNav').click()
+            page.get_by_text('盲选计时记录',exact=True).click()
+            expect(page.locator('.readerDaily')).to_contain_text('短名单 1 / 候选 1')
+
     def test_confirm_publication_review_and_open_batch_replay(self):
         run = self.create()
         for stage in (1, 2):

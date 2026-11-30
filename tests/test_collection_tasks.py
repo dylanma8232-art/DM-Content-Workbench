@@ -1,5 +1,8 @@
 from unittest.mock import Mock, patch
 import time
+import json
+import sqlite3
+from contextlib import closing
 import app
 from test_workbench import WorkbenchFixture
 
@@ -49,6 +52,56 @@ class PluginCollectionFixture(WorkbenchFixture):
 
 
 class CollectionTaskTests(PluginCollectionFixture):
+    def test_comment_migration_on_empty_and_pre_project_databases(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), closing(sqlite3.connect(':memory:')) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute('CREATE TABLE runs(id INTEGER PRIMARY KEY,name TEXT,stage INTEGER,payload TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP)')
+                if legacy:
+                    conn.execute('''CREATE TABLE collection_tasks(id INTEGER PRIMARY KEY,project_id INTEGER,platform TEXT,mode TEXT,
+                        query TEXT,url TEXT,"limit" INTEGER,status TEXT,attempt_token TEXT,receipt TEXT,signature TEXT,created TEXT)''')
+                    conn.execute("INSERT INTO collection_tasks(id,project_id,platform,mode) VALUES(9,1,'x','account')")
+                    payload = dict(config=dict(collection_task_id=9,format='platform'),materials=[dict(id=1,raw=dict(
+                        external_id='123',url='https://x.com/editor/status/123',reader_comments=[dict(quote='以前收过')]))])
+                    conn.execute("INSERT INTO runs(name,stage,payload) VALUES('旧批次',1,?)",(json.dumps(payload),))
+                    conn.commit()
+                for attempt in range(2):
+                    app.initialize(conn)
+                    conn.commit()
+                    rows = conn.execute('SELECT project,lane,quote FROM collection_comments').fetchall()
+                    self.assertEqual([tuple(row) for row in rows], [(1,'peer','以前收过')] if legacy else [])
+
+    def test_cleaning_preview_uses_unsaved_rules_without_modifying_batch(self):
+        path = '/api/projects/1/cleaning-preview'
+        rules = dict(min_length=1,dedup_mode='exact',dedup_threshold=.85,exclude_terms='',exclude_title_terms='',remove_links=False,require_source_url=False)
+        self.assertFalse(self.client.post(path,json=rules).json()['rows'])
+        run = self.create()
+        before = self.client.get(f'/api/runs/{run}').json()
+        result = self.client.post(path,json=rules).json()
+        self.assertEqual(result['run_id'],run)
+        self.assertEqual([row['reason'] for row in result['rows']],['保留','正文重复'])
+        self.assertEqual(result['rows'][1]['same_as'],1)
+        changed = self.client.post(path,json=dict(rules,min_length=100)).json()
+        self.assertTrue(all(row['reason']=='低于最短正文长度' for row in changed['rows']))
+        self.assertEqual(before,self.client.get(f'/api/runs/{run}').json())
+
+    def test_existing_project_db_backfills_its_own_comments_once(self):
+        project = self.client.post('/api/projects',json={'name':'第二个项目'}).json()['id']
+        tasks = f'/api/projects/{project}/collection-tasks'
+        task = self.client.post(tasks,json=dict(platform='bilibili',mode='topic',query='演示',limit=3,signal_lane='scene')).json()
+        record = dict(external_id='av1',title='示例',body='正文',author='作者',url='https://www.bilibili.com/video/av1',reader_comments=[dict(quote='旧评论')])
+        path = tasks+'/'+str(task['id'])
+        self.collect(path,[record])
+        with app.database() as conn:
+            conn.execute('DROP TABLE collection_comments')
+        for attempt in range(2):
+            with app.database() as conn:
+                app.initialize(conn)
+                self.assertEqual([tuple(row) for row in conn.execute('SELECT project,lane,quote FROM collection_comments')],
+                                 [(project,'scene','旧评论')])
+        feedback = self.collect(path,[record])['comment_feedback'][0]
+        self.assertEqual((feedback['new'],feedback['seen']),(0,1))
+
     def test_comment_limits_migrate_and_keep_old_client_updates(self):
         task = self.task()
         self.assertEqual(20,task['comment_limit'])
@@ -72,6 +125,10 @@ class CollectionTaskTests(PluginCollectionFixture):
         items = [item(1,['甲','甲','乙','丙'],'read'),item(2,[],'time_limit'),item(3,['丁'],'read')]
         receipt = self.collect(path,items)
         feedback = receipt['comment_feedback']
+        self.assertEqual([2,0,1],[row['new'] for row in feedback])
+        again = self.collect(path,[item(1,['乙','新评论'],'read')])
+        self.assertEqual((1,1),(again['comment_feedback'][0]['new'],again['comment_feedback'][0]['seen']))
+        self.assertIsNone(again['run_id'])
         self.assertEqual([2,0,1],[row['count'] for row in feedback])
         self.assertEqual(['','详情读取超时','当前页面可读取的去重评论不足上限'],[row['reason'] for row in feedback])
         detail_path = f"/api/projects/1/collection-materials/{receipt['run_id']}/1"

@@ -1128,6 +1128,7 @@ function applyImportDefaults() {
 }
 
 function applyDefaults() {
+  byId('anglePreviewResult')?.replaceChildren();
   const settings = {...currentProject().settings, ...projectRuleDrafts.get(projectId)};
   pendingRuleEdits = projectRuleDrafts.has(projectId);
   for (const [key, value] of Object.entries(settings)) {
@@ -1880,8 +1881,32 @@ async function renderRunRelations(run) {
     }
   }
   if (summary.parentRun) relations.prepend(element('p', (summary.derivation === 'variant' ? '选题变体' : summary.derivation === 'replay' ? '重算副本' : '派生批次') + (run.payload.source_version ? ' · 来源稿版本 ' + run.payload.source_version : '')));
+  if (summary.derivation === 'replay' && summary.parentRun && run.stage >= 3) {
+    const compare = element('button', '比较重算前后的选题', 'secondary');
+    compare.type = 'button';
+    const result = element('div');
+    result.setAttribute('role', 'status');
+    compare.onclick = handle(async () => {
+      const original = await api('/api/runs/' + summary.parentRun.id);
+      if (active !== run) return;
+      if (original.stage < 3) {
+        result.textContent = '原批次尚未完成分析，暂无候选可比。';
+        return;
+      }
+      const titles = data => new Set((data.recommendations || []).map(item => item.title));
+      const before = titles(original.payload), after = titles(run.payload);
+      result.replaceChildren();
+      for (const [label, values] of [['新增', [...after].filter(title => !before.has(title))],
+        ['移出', [...before].filter(title => !after.has(title))], ['保留', [...after].filter(title => before.has(title))]]) {
+        result.append(element('p', label + ' ' + values.length + ' 条' + (values.length ? ' · ' + values.join('、') : '')));
+      }
+    });
+    relations.append(compare, result);
+  }
   relations.hidden = !relations.childElementCount;
 }
+
+byId('workflowShortlist').onclick = () => byId('topicsNav').click();
 
 function drawOverview(data) {
   data.project = projectId;
@@ -1890,7 +1915,9 @@ function drawOverview(data) {
   const hasWork = data.runs.length > 0;
   byId('firstProject').hidden = hasWork;
   byId('workflow').querySelector('.focusBento').hidden = !hasWork;
-  byId('overviewNote').textContent = currentProject().name;
+  const project = currentProject();
+  byId('overviewNote').textContent = [project.name, project.settings.audience && '写给' + project.settings.audience,
+    project.settings.focus && '关注' + project.settings.focus].filter(Boolean).join(' · ');
   drawDailyRuns();
 
   byId('totalRunsVal').textContent = data.runs.length + ' 个批次（含 ' + data.runs.filter(row => row.format === 'collection').length + ' 个合并专题）';
@@ -2248,7 +2275,10 @@ const initializeWorkspace = handle(async () => {
   if (projectRows.some(row => row.id === saved?.project)) {
     switchProject(saved.project);
     await Promise.all([restoreRoute(saved), historyList()]);
-  } else if (!route) await home();
+  } else if (!route) {
+    if (setup.complete && currentProject().settings.landing_view === 'topics') await window.openLibrary('topics');
+    else await home();
+  }
   try { renderEnvMatrix(await api('/api/connections')); }
   catch (error) { byId('welcomeProcessingStatus').textContent = `暂时无法读取服务状态。${error.message}`; }
 });

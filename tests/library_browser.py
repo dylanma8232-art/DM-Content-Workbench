@@ -4,6 +4,7 @@ import json
 from base64 import b64decode
 from contextlib import contextmanager
 from time import perf_counter
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -36,6 +37,36 @@ class LocalBrowserFixture(WorkbenchFixture):
 
 
 class LibraryBrowserTests(LocalBrowserFixture):
+    def test_manual_media_upload_preview_save_and_read_segments(self):
+        segments = [{'start': 0, 'end': 1.25, 'text': '开场原话'},
+                    {'start': 64.5, 'end': 67, 'text': '第二段原话'}]
+        for filename, mime, rows in [('采访.mp4', 'video/mp4', segments), ('录音.wav', 'audio/wav', [])]:
+            with self.subTest(filename=filename), self.workspace() as page:
+                page.set_viewport_size({'width': 1360, 'height': 940})
+                speech = {'text': '开场原话。第二段原话。', 'segments': rows, 'language': 'zh'}
+                with patch('extraction.transcript', return_value=speech) as transcribe:
+                    page.locator('#heroImportBtn').click()
+                    page.locator('#file').set_input_files({'name': filename, 'mimeType': mime, 'buffer': b'media'})
+                    expect(page.locator('#importForm [name=name]')).to_have_value(filename)
+                    page.locator('#previewImport').click()
+                    expect(page.locator('#previewResult')).to_contain_text(speech['text'])
+                    with page.expect_response(lambda response: response.url.endswith('/api/runs') and response.status == 201):
+                        page.locator('#importForm [type=submit]').click()
+                    transcribe.assert_called_once_with(b'media', '.' + filename.split('.')[-1], with_segments=True)
+                page.set_viewport_size({'width': 390, 'height': 844})
+                page.reload()
+                page.locator('#materialsNav').click()
+                page.locator('.lib-item').filter(has_text=filename).click()
+                detail = page.locator('.lib-detail')
+                expect(detail).to_contain_text('采集深度 · 音频转写')
+                if rows:
+                    detail.get_by_text('带时间转写（2 段）').click()
+                    expect(detail).to_contain_text('0:00–0:01.25　开场原话')
+                    expect(detail).to_contain_text('1:04.5–1:07　第二段原话')
+                else:
+                    expect(detail).to_contain_text('仅有全文，未保存有效的分段时间')
+                    expect(detail).to_contain_text(speech['text'])
+
     def test_second_page_return_evidence_selection_and_late_refresh(self):
         for source in ['甲来源', '乙来源']:
             form = {**self.form, 'filename':source, 'content':'名称,正文\n' + '\n'.join(
@@ -51,7 +82,7 @@ class LibraryBrowserTests(LocalBrowserFixture):
                 'processing_status':'partial', 'analysis_status':'ready',
                 'analysis':{'claims':[{'text':'样本结论', 'evidence_ids':['subtitle:2','image:1','image:3']}]},
                 'image_texts':[{'index':4,'text':'原图文字'}], 'image_assets':[{'index':4,'id':asset}],
-                'segments':[{}, {'start':72,'text':'对应字幕原句'}],
+                'content_level':'transcript', 'segments':[{}, {'start':72.25,'end':74,'text':'对应字幕原句'}],
                 'evidence':[{'id':'subtitle:2','text':'对应字幕原句'}, {'id':'image:1','text':'原图文字'}]}
             conn.execute('UPDATE runs SET payload=? WHERE id=?',(json.dumps(payload),run))
         other = self.client.post('/api/projects', json={'name':'另一项目'}).json()['id']
@@ -73,7 +104,7 @@ class LibraryBrowserTests(LocalBrowserFixture):
             row.click()
             page.get_by_text('样本结论 · 依据缺失，待复核').click()
             evidence = page.locator('.lib-evidence[open]')
-            expect(evidence).to_contain_text('1:12')
+            expect(evidence).to_contain_text('音频转写 · 1:12.25–1:14')
             expect(evidence).to_contain_text('对应字幕原句')
             image = evidence.get_by_role('img', name='image:1 对应画面')
             expect(image).to_have_attribute('src', f'/api/projects/1/collection-images/{asset}')

@@ -9,6 +9,7 @@ import httpx
 from fastapi import HTTPException
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from local_asr import timed_segments
 
 MEDIA = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".mp4", ".mov", ".mkv", ".webm"}
 MEDIA_FORMATS = {
@@ -131,23 +132,27 @@ def transcript(content, suffix, with_segments=False):
         token = os.getenv("DM_ASR_KEY")
         try:
             with audio.open("rb") as stream:
-                response = httpx.post(
-                    base + "/audio/transcriptions",
-                    files={"file": ("audio.mp3", stream, "audio/mpeg")},
-                    data={"model": model},
-                    headers={"Authorization": "Bearer " + token} if token else {},
-                    timeout=120,
-                )
+                def request(fields):
+                    stream.seek(0)
+                    return httpx.post(
+                        base + "/audio/transcriptions", files={"file": ("audio.mp3", stream, "audio/mpeg")},
+                        data={"model": model, **fields},
+                        headers={"Authorization": "Bearer " + token} if token else {}, timeout=120,
+                    )
+
+                response = request({'response_format': 'verbose_json'} if with_segments else {})
+                if with_segments and response.status_code in (400, 422) and any(
+                    field in response.text.lower() for field in ('response_format', 'verbose_json')
+                ):
+                    response = request({})
             response.raise_for_status()
             data = response.json()
-            if not isinstance(data.get('text'), str) or not data['text'].strip():
+            if not isinstance(data, dict) or not isinstance(data.get('text'), str) or not data['text'].strip():
                 raise ValueError('转写没有返回有效文字')
             if with_segments:
-                segments = []
-                for row in data.get('segments', [])[:2000]:
-                    start, end = float(row['start']), float(row['end'])
-                    if 0 <= start < end and isinstance(row.get('text'), str) and row['text'].strip():
-                        segments.append({'start': start, 'end': end, 'text': row['text'][:5000]})
+                segments = timed_segments(data.get('segments'))[:2000]
+                for segment in segments:
+                    segment['text'] = segment['text'][:5000]
                 return {'text': data['text'], 'segments': segments, 'language': str(data.get('language') or '')[:40]}
             return data['text']
         except (httpx.HTTPError, ValueError, KeyError) as exc:

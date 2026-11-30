@@ -12,4 +12,4 @@ COPY tools/model_stage_worker.py ./tools/model_stage_worker.py
 USER workbench
 EXPOSE 8765
 HEALTHCHECK CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/api/projects', timeout=3).close()"
-CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8765"]
+CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8765", "--no-proxy-headers"]

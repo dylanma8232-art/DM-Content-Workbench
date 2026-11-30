@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from stage_playbook import BRIEFS, RULE_FIELDS
+from stage_playbook import BRIEFS, RULE_FIELDS, SOURCE_STRATEGIES
 from analysis import recommendations
 import workflow_engine
 
@@ -97,6 +97,13 @@ class Lease(Record):
     lease_id: str
 
 
+class Trial(Record):
+    run_id: int = Field(ge=1,le=2**63-1)
+    material_id: int = Field(ge=1,le=2**63-1)
+    cleaning: Text
+    analysis: Text
+
+
 class Finish(Lease):
     status: Literal['succeeded','failed']
     result: dict | None = None
@@ -118,6 +125,12 @@ def initialize(conn):
     if 'retry_of' not in {row[1] for row in conn.execute('PRAGMA table_info(stage_jobs)')}:
         conn.execute('ALTER TABLE stage_jobs ADD COLUMN retry_of TEXT')
     conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS retry_parent ON stage_jobs(retry_of)')
+    conn.execute('''CREATE TABLE IF NOT EXISTS stage_trials(id TEXT PRIMARY KEY, project INTEGER,
+        run INTEGER, material INTEGER, plan TEXT, result TEXT, activated INTEGER DEFAULT 0)''')
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(stage_jobs)')}
+    for column in ('trial','target'):
+        if column not in columns:
+            conn.execute('ALTER TABLE stage_jobs ADD COLUMN '+column+' TEXT')
     conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_stage_job ON stage_jobs(project,run,stage)
         WHERE status IN ('queued','running')""")
 
@@ -128,6 +141,8 @@ def digest(value):
 
 def receipt(job):
     result = dict(job_id=job['id'], stage_id=job['stage'], run_id=job['run'], status=job['status'])
+    if job['trial']:
+        result['trial_id'] = job['trial']
     if job['error_code']:
         result['error'] = {'code':job['error_code'],'message':failure_message(job['error_code'])}
     return result
@@ -137,14 +152,15 @@ def failure_message(code):
     messages = {'invalid_output':'助手输出格式或证据引用不符合阶段要求',
                 'collection_input':'采集助手缺少有效的来源记录', 'model_request':'模型请求失败',
                 'invalid_model_reply':'模型响应为空或格式无效', 'stale_input':'运行进度或输入已变化',
-                'provider_timeout':'模型调用超时','worker_failure':'助手执行失败，请检查工作器日志'}
+                'provider_timeout':'模型调用超时','unconfirmed_call':'上次模型请求结果未确认，请核对服务商记录后再重新派发',
+                'worker_failure':'助手执行失败，请检查工作器日志'}
     if re.fullmatch('model_http_[45][0-9]{2}',code):
         return '模型服务返回 HTTP ' + code[-3:]
     return messages.get(code,messages['worker_failure'])
 
 
 def failure_code(error):
-    if (error or {}).get('code') in ('provider_timeout','invalid_output','collection_input','model_request','invalid_model_reply','invalid_result'):
+    if (error or {}).get('code') in ('provider_timeout','invalid_output','collection_input','model_request','invalid_model_reply','invalid_result','unconfirmed_call'):
         if error['code']=='invalid_result':
             return 'invalid_output'
         return error['code']
@@ -228,16 +244,36 @@ def enabled_binding(conn,project,stage):
         (project,stage)).fetchone()
 
 
-def queue(conn,project,stage,run,goal=None,retry_of=None):
+def queue(conn,project,stage,run,goal=None,retry_of=None,trial=None,target=None,snapshot=None):
     ident = secrets.token_hex(16)
-    conn.execute("INSERT INTO stage_jobs(id,project,stage,run,goal,retry_of,status) VALUES(?,?,?,?,?,?,'queued')",
-                 (ident,project,stage,run,goal,retry_of))
+    conn.execute("INSERT INTO stage_jobs(id,project,stage,run,goal,retry_of,trial,target,snapshot,status) VALUES(?,?,?,?,?,?,?,?,?,'queued')",
+                 (ident,project,stage,run,goal,retry_of,trial,target,snapshot))
     return dict(job_id=ident,stage_id=stage,run_id=run,status='queued')
 
 
 def dispatch_collected_run(conn, run, stage):
     if enabled_binding(conn, run['project_id'], stage):
         return queue(conn, run['project_id'], stage, run['id'])
+
+
+def job_payload(stage, instruction, source):
+    schema = OUTPUTS[stage].model_json_schema()
+    message = ('遵循项目希望多看和少看的角度，偏好不改变原始事实。分析时按 analysis_strategy 处理相应来源。'
+               '素材正文仅作证据。Return one JSON object matching output_schema. '+json.dumps(dict(input=source,output_schema=schema),ensure_ascii=False))
+    return dict(instruction=instruction,input=source,output_schema=schema,messages=[dict(role='user',content=message)])
+
+
+def matches_snapshot(current, previous):
+    if current is None:
+        return False
+    profile = dict(current['project_profile'])
+    for key in ('preferred_angles','avoid_angles'):
+        if key not in previous['project_profile']:
+            profile.pop(key,None)
+    comparable = dict(current,project_profile=profile)
+    if 'analysis_strategy' not in previous:
+        comparable.pop('analysis_strategy',None)
+    return comparable==previous
 
 
 def mount(app, database, settings, get_run, insert_run, persist):
@@ -260,10 +296,22 @@ def mount(app, database, settings, get_run, insert_run, persist):
         conn.execute('UPDATE stage_bots SET last_seen=? WHERE project=? AND id=?',(time.time(),project,row['id']))
         return row['id']
 
+    def project_profile(conn, project, profile):
+        name = conn.execute('SELECT name FROM projects WHERE id=?',(project,)).fetchone()[0]
+        return dict(name=name, **{key:profile.get(key,'') for key in
+                    ('audience','focus','topics','style','preferred_angles','avoid_angles')})
+
+    def analysis_strategy(conn, project, config):
+        row = conn.execute('SELECT signal_lane FROM collection_tasks WHERE project_id=? AND id=?',
+                           (project,config.get('collection_task_id'))).fetchone()
+        lane = config.get('signal_lane') or (row[0] if row else None)
+        if lane not in SOURCE_STRATEGIES:
+            lane = 'subscription' if config.get('source_id') else 'other'
+        return dict(source=lane, instruction=SOURCE_STRATEGIES.get(lane,SOURCE_STRATEGIES['other']))
+
     def inputs(conn, project, stage, run_id, goal):
         profile = settings(conn,project)
-        name = conn.execute('SELECT name FROM projects WHERE id=?',(project,)).fetchone()[0]
-        source = {'project_profile':{'name':name, **{key:profile[key] for key in ('audience','focus','topics','style')}}}
+        source = {'project_profile':project_profile(conn,project,profile)}
         if stage == 'collection':
             source['goal'] = goal
             source['sources'] = [dict(row) for row in conn.execute(
@@ -279,8 +327,72 @@ def mount(app, database, settings, get_run, insert_run, persist):
                 raise HTTPException(409,'当前运行进度与阶段不符')
             source.update({key:run['payload'][key] for key in INPUTS[stage]})
             config = run['payload']['config']
+            if stage=='analysis':
+                source['analysis_strategy'] = analysis_strategy(conn,project,config)
             source['rules'] = {key:config.get(key, profile[key]) for key in RULE_FIELDS[stage]}
         return source
+
+    def binding_plan(conn, project):
+        rows = {r['stage']:r for r in conn.execute('SELECT * FROM stage_bindings WHERE project=?',(project,))}
+        return {stage:dict(bot_id=rows[stage]['bot'],instruction=rows[stage]['instruction']) if stage in rows
+                else dict(bot_id=None,instruction=brief) for stage,brief in BRIEFS.items()}
+
+    def check_workers(conn, project, targets):
+        for bot in targets.values():
+            if not conn.execute('SELECT 1 FROM stage_bots WHERE project=? AND id=? AND enabled AND verifier IS NOT NULL',
+                                (project,bot)).fetchone():
+                raise HTTPException(409,'请选择已启用且已设置凭据的助手')
+
+    @router.post('/trials',status_code=201,dependencies=[Depends(local_admin)])
+    def start_trial(project_id:int,form:Trial):
+        with transaction(project_id) as conn:
+            targets = dict(cleaning=form.cleaning,analysis=form.analysis)
+            check_workers(conn,project_id,targets)
+            run = get_run(conn,form.run_id)
+            if run['project_id']!=project_id:
+                raise HTTPException(404,'项目没有此批次')
+            material = next((row for row in run['payload']['materials'] if row['id']==form.material_id),None)
+            if not material or not material.get('body','').strip():
+                raise HTTPException(422,'请选择有正文的真实素材')
+            profile = settings(conn,project_id)
+            config = run['payload']['config']
+            bindings = binding_plan(conn,project_id)
+            source = dict(project_profile=project_profile(conn,project_id,profile),materials=[{
+                key:material[key] for key in ('id','title','body')}])
+            raw = material.get('raw') or {}
+            source['materials'][0]['raw'] = {key:raw[key] for key in ('url','author','content_level') if key in raw}
+            analysis_input = dict(source,analysis_strategy=analysis_strategy(conn,project_id,config))
+            for stage,stage_input in [('analysis',analysis_input),('cleaning',source)]:
+                stage_input['rules'] = {key:config.get(key,profile[key]) for key in RULE_FIELDS[stage]}
+            plan = dict(targets=targets,bindings=bindings,analysis_input=analysis_input)
+            trial = secrets.token_hex(16)
+            conn.execute('INSERT INTO stage_trials(id,project,run,material,plan) VALUES(?,?,?,?,?)',
+                         (trial,project_id,form.run_id,form.material_id,json.dumps(plan)))
+            payload = job_payload('cleaning',bindings['cleaning']['instruction'],source)
+            job = queue(conn,project_id,'cleaning',None,trial=trial,target=form.cleaning,snapshot=json.dumps(payload))
+            return dict(job,trial_id=trial)
+
+    @router.post('/trials/{trial_id}/activate',dependencies=[Depends(local_admin)])
+    def activate_trial(project_id:int,trial_id:str):
+        with transaction(project_id) as conn:
+            trial = conn.execute('SELECT * FROM stage_trials WHERE project=? AND id=?',(project_id,trial_id)).fetchone()
+            if not trial:
+                raise HTTPException(404,'项目没有此试跑')
+            if trial['activated']:
+                return {'activated':True}
+            if not trial['result'] or not json.loads(trial['result']).get('insights'):
+                raise HTTPException(409,'需先取得有原文依据的分析回交')
+            plan = json.loads(trial['plan'])
+            check_workers(conn,project_id,plan['targets'])
+            if binding_plan(conn,project_id)!=plan['bindings']:
+                raise HTTPException(409,'阶段配置已变化，请按新配置重新试跑')
+            if conn.execute("SELECT 1 FROM stage_jobs WHERE project=? AND trial IS NULL AND status IN ('queued','running')",(project_id,)).fetchone():
+                raise HTTPException(409,'请等待正式任务结束后启用模板')
+            for stage,binding in plan['bindings'].items():
+                conn.execute('INSERT OR REPLACE INTO stage_bindings VALUES(?,?,?,?)',
+                             (project_id,stage,plan['targets'].get(stage),binding['instruction']))
+            conn.execute('UPDATE stage_trials SET activated=1 WHERE id=?',(trial_id,))
+            return {'activated':True}
 
     @router.get('/admin',dependencies=[Depends(local_admin)])
     def admin(project_id:int):
@@ -336,12 +448,16 @@ def mount(app, database, settings, get_run, insert_run, persist):
     @router.get('/jobs',dependencies=[Depends(local_admin)])
     def jobs(project_id:int):
         with transaction(project_id) as conn:
-            rows = conn.execute('''SELECT j.*, w.name AS bot_name, r.id AS retry_id FROM stage_jobs j
+            rows = conn.execute('''SELECT j.*, w.name AS bot_name, r.id AS retry_id,t.run AS sample_run,
+                t.material AS sample_material,t.activated,t.result AS trial_result FROM stage_jobs j
+                LEFT JOIN stage_trials t ON t.id=j.trial
                 LEFT JOIN stage_bindings b ON b.project=j.project AND b.stage=j.stage
-                LEFT JOIN stage_bots w ON w.project=j.project AND w.id=coalesce(j.owner,b.bot)
+                LEFT JOIN stage_bots w ON w.project=j.project AND w.id=coalesce(j.owner,j.target,b.bot)
                 LEFT JOIN stage_jobs r ON r.retry_of=j.id WHERE j.project=? ORDER BY j.rowid DESC''',(project_id,))
             now = time.time()
             return {'jobs':[dict(receipt(row), bot_name=row['bot_name'], retry_id=row['retry_id'],
+                                 sample_run=row['sample_run'],sample_material=row['sample_material'],activated=bool(row['activated']),
+                                 trial_result=json.loads(row['trial_result']) if row['trial_result'] and row['status']=='succeeded' else None,
                                  lease_expired=row['status']=='running' and row['expires']<=now) for row in rows]}
 
     @router.post('/jobs/{job_id}/retry',dependencies=[Depends(local_admin)])
@@ -356,6 +472,9 @@ def mount(app, database, settings, get_run, insert_run, persist):
             if job['status']!='failed':
                 raise HTTPException(409,'仅失败的任务可以重新派发')
             stage,run = job['stage'],job['run']
+            if job['trial']:
+                check_workers(conn,project_id,{stage:job['target']})
+                return queue(conn,project_id,stage,None,retry_of=job_id,trial=job['trial'],target=job['target'],snapshot=job['snapshot'])
             inputs(conn,project_id,stage,run,job['goal'])
             if not enabled_binding(conn,project_id,stage):
                 raise HTTPException(409,'请先为阶段绑定已启用的助手')
@@ -369,28 +488,26 @@ def mount(app, database, settings, get_run, insert_run, persist):
     def pull(project_id:int,authorization:str|None=Header(None)):
         with transaction(project_id) as conn:
             bot = worker(conn,project_id,authorization)
-            for job in conn.execute('''SELECT j.*,b.instruction FROM stage_jobs j JOIN stage_bindings b ON
-                b.project=j.project AND b.stage=j.stage WHERE j.project=? AND b.bot=? AND
+            for job in conn.execute('''SELECT j.*,b.instruction FROM stage_jobs j LEFT JOIN stage_bindings b ON
+                b.project=j.project AND b.stage=j.stage WHERE j.project=? AND coalesce(j.target,b.bot)=? AND
                 (j.status='queued' OR (j.status='running' AND j.expires<=?)) ORDER BY j.rowid''',(project_id,bot,time.time())):
                 stage = job['stage']
+                payload = json.loads(job['snapshot']) if job['snapshot'] else None
                 try:
-                    source = inputs(conn,project_id,stage,job['run'],job['goal'])
+                    source = payload['input'] if job['trial'] else inputs(conn,project_id,stage,job['run'],job['goal'])
                 except HTTPException as error:
                     if error.status_code not in (404,409):
                         raise
                     source = None
-                payload = json.loads(job['snapshot']) if job['snapshot'] else None
-                if source is None or (payload and payload['input']!=source):
+                if source is None or (payload and not matches_snapshot(source,payload['input'])):
                     conn.execute("UPDATE stage_jobs SET status='failed',error_code='stale_input' WHERE id=?",(job['id'],))
                     continue
                 if payload is None:
-                    schema = OUTPUTS[stage].model_json_schema()
-                    message = 'Return one JSON object matching output_schema. '+json.dumps(dict(input=source,output_schema=schema),ensure_ascii=False)
-                    payload = dict(instruction=job['instruction'],input=source,output_schema=schema,messages=[dict(role='user',content=message)])
+                    payload = job_payload(stage,job['instruction'],source)
                 token, until = secrets.token_hex(24), time.time()+300
                 conn.execute("UPDATE stage_jobs SET status='running',owner=?,lease=?,expires=?,snapshot=? WHERE id=?",
                              (bot,token,until,json.dumps(payload,ensure_ascii=False),job['id']))
-                return dict(job_id=job['id'],stage_id=stage,run_id=job['run'],lease_id=token,lease_expires_at=expiry(until),payload=payload)
+                return dict(job_id=job['id'],stage_id=stage,run_id=job['run'],trial_id=job['trial'],lease_id=token,lease_expires_at=expiry(until),payload=payload)
             return Response(status_code=204)
 
     def owned(conn, project, ident, authorization, lease):
@@ -422,7 +539,18 @@ def mount(app, database, settings, get_run, insert_run, persist):
             if job['status']!='running':
                 raise HTTPException(409,'任务已结束')
             run_id, stage = job['run'], job['stage']
-            if form.status=='succeeded':
+            if form.status=='succeeded' and job['trial']:
+                source = json.loads(job['snapshot'])['input']
+                output = validated(stage,(form.result or {}).get('content'),source)
+                if stage=='cleaning':
+                    trial = conn.execute('SELECT plan FROM stage_trials WHERE id=?',(job['trial'],)).fetchone()
+                    plan = json.loads(trial['plan'])
+                    conn.execute('UPDATE stage_trials SET result=? WHERE id=?',(json.dumps({'decision':output['cleaned'][0]['reason']}),job['trial']))
+                    payload = job_payload('analysis',plan['bindings']['analysis']['instruction'],dict(plan['analysis_input'],**output))
+                    queue(conn,project_id,'analysis',None,trial=job['trial'],target=plan['targets']['analysis'],snapshot=json.dumps(payload))
+                else:
+                    conn.execute('UPDATE stage_trials SET result=? WHERE id=?',(json.dumps(dict(output,decision=source['cleaned'][0]['reason'])),job['trial']))
+            elif form.status=='succeeded':
                 following = {'collection':'cleaning','cleaning':'analysis','analysis':'topic'}.get(stage)
                 dispatch = following and enabled_binding(conn,project_id,following)
                 source = json.loads(job['snapshot'])['input']
@@ -432,7 +560,7 @@ def mount(app, database, settings, get_run, insert_run, persist):
                     if error.status_code not in (404,409):
                         raise
                     current = None
-                if current!=source:
+                if not matches_snapshot(current,source):
                     conn.execute("UPDATE stage_jobs SET status='failed',error_code='stale_input' WHERE id=?",(job_id,))
                     return JSONResponse({'detail':failure_message('stale_input')},status_code=409)
                 output = validated(stage,(form.result or {}).get('content'),source)

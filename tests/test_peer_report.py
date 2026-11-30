@@ -20,6 +20,51 @@ class PeerSamples(PluginCollectionFixture):
 
 
 class PeerReportTests(PeerSamples):
+    def test_reviews_require_parent_evidence_and_survive_recollection(self):
+        self.sample('alice','101'); self.sample('bob','202')
+        report = self.compare(['x:account:alice','x:account:bob']).json()
+        group, = report['repeated']
+        self.assertEqual({row['url'] for row in group},{'https://x.com/alice/status/101','https://x.com/bob/status/202'})
+        ref = {key:report['accounts'][0]['comments'][0][key] for key in ('url','reader','quote')}
+        path = self.path+'/answer-review'
+        version = self.client.post(path,json=ref).json()['version']
+        review = dict(ref,verdict='部分',evidence='字幕放大',version=version)
+        self.assertEqual(self.client.put(path,json=dict(review,evidence='另一篇里的句子')).status_code,422)
+        self.client.put(path,json=review).raise_for_status()
+        self.sample('alice','101')
+        self.assertEqual(self.client.post(path,json=ref).json()['verdict'],'部分')
+        other = dict(ref,url='https://x.com/bob/status/202')
+        self.assertEqual(self.client.post(path,json=other).json()['verdict'],'待核对')
+        project = self.client.post('/api/projects',json={'name':'其他项目'}).json()['id']
+        self.assertEqual(self.client.post(path.replace('/1/',f'/{project}/'),json=ref).status_code,404)
+        self.sample('alice','101',body='用新的字幕示例。')
+        self.assertEqual(self.client.put(path,json=review).status_code,409)
+        updated = self.client.post(path,json=ref).json()
+        self.assertEqual((updated['verdict'],updated['stale']),('待核对',True))
+
+    def test_missing_content_and_video_speech_limit_all_conclusions(self):
+        self.sample('alice','101',media_kind='video',description_text='视频简介')
+        self.sample('bob','202',content_level='title_only',body='')
+        accounts = self.compare(['x:account:alice','x:account:bob']).json()['accounts']
+        path = self.path+'/answer-review'
+        for account in accounts:
+            ref = {key:account['comments'][0][key] for key in ('url','reader','quote')}
+            context = self.client.post(path,json=ref).json()
+            self.assertTrue(context['limitation'])
+            review = dict(ref,evidence='',version=context['version'])
+            for verdict in ['已答','部分','未找到']:
+                self.assertEqual(self.client.put(path,json=dict(review,verdict=verdict)).status_code,422)
+            self.client.put(path,json=dict(review,verdict='待核对')).raise_for_status()
+
+    def test_incremental_comment_without_new_work_is_comparable(self):
+        self.sample('alice','101')
+        self.sample('bob','202',content_level='title_only',body='',reader_comments=[])
+        update = self.sample('alice','101',reader_comments=[dict(reader='读者',quote='看完了')])
+        self.assertIsNone(update)
+        alice,bob = self.compare(['x:account:alice','x:account:bob']).json()['accounts']
+        self.assertEqual((alice['work_count'],alice['comment_count']),(1,2))
+        self.assertEqual(bob['missing_openings'],1)
+
     def test_source_evidence_date_window_and_duplicate_observations(self):
         first = self.sample('alice','101')
         self.sample('bob','202',content_level='title_only',body='',reader_comments=[])
@@ -27,6 +72,7 @@ class PeerReportTests(PeerSamples):
         with app.database() as conn:
             conn.execute("UPDATE runs SET created='2023-01-10 10:00:00' WHERE id=?",(first,))
             conn.execute("UPDATE reader_signals SET created='2023-01-10T18:00:00' WHERE lane='peer'")
+            conn.execute("UPDATE collection_comments SET day='2023-01-10' WHERE lane='peer'")
         ids = [entry['id'] for entry in self.client.get(self.path+'/accounts').json()]
         self.assertEqual(ids,['x:account:alice','x:account:bob'])
         response = self.compare(ids,'2023-01-10','2023-01-10'); response.raise_for_status()

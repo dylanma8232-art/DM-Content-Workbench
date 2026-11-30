@@ -1,5 +1,6 @@
 """Persist processing configuration without exposing saved credentials."""
 import ipaddress
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -17,6 +18,34 @@ from local_ai import ASR_MODEL, VISION_MODEL
 
 LOCAL_BASE = 'http://127.0.0.1:8770/v1'
 _LOCK = threading.RLock()
+
+
+class CleaningPreview(BaseModel, extra='forbid'):
+    min_length: int = Field(ge=1, le=10000)
+    dedup_mode: str = Field(pattern='^(exact|similar|off)$')
+    dedup_threshold: float = Field(ge=.7, le=.99)
+    exclude_terms: str = Field(max_length=2000)
+    exclude_title_terms: str = Field(max_length=2000)
+    remove_links: bool
+    require_source_url: bool
+
+
+def mount_cleaning_preview(app, database, project_settings):
+    from workflow_engine import clean
+
+    @app.post('/api/projects/{project}/cleaning-preview')
+    def preview(project: int, rules: CleaningPreview):
+        with database() as conn:
+            project_settings(conn, project)
+            batch = conn.execute('''SELECT id,name,json_extract(payload,'$.materials') AS materials FROM runs
+                WHERE project_id=? AND payload ->> '$.parent' IS NULL AND json_array_length(payload,'$.materials')>0
+                ORDER BY id DESC LIMIT 1''', (project,)).fetchone()
+        if not batch:
+            return dict(run_id=None, rows=[])
+        materials = json.loads(batch['materials'])[:12]
+        return dict(run_id=batch['id'], name=batch['name'], rows=[dict(id=row['id'], title=material.get('title',''),
+            before=material.get('body','')[:300], after=row['body'][:300], reason=row['reason'], same_as=row.get('same_as'))
+            for material,row in zip(materials, clean(materials,rules.model_dump()))])
 
 
 def _base(value: str) -> str:

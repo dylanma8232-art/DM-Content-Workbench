@@ -2,7 +2,7 @@
   const stages = {
     collection: ['采集', '读取采集目标，交回真实作品的标题、链接和原文。'],
     cleaning: ['清洗', '逐条读取本批原始素材，交回整理后的文字和保留或剔除的原因。'],
-    analysis: ['分析', '读取清洗后保留的材料，从原话中提炼读者的具体难题，标明出处。'],
+    analysis: ['分析', '竞品看开头和遗漏的问题，场景看读者卡在哪一步，热点核对时间和出处，自有账号区分作品表达与反馈，订阅资料区分事实与判断。每个发现须引用保留素材的原文。'],
     topic: ['选题', '读取分析结论和证据，交回一批候选题，写明开头钩子、读者收获、推荐理由和来源。'],
   };
   const labels = {queued:'等助手领取', running:'处理中', succeeded:'已完成', failed:'失败'};
@@ -39,13 +39,26 @@
     for (const job of jobs) {
       const stage = stages[job.stage_id]?.[0] || job.stage_id;
       const status = job.lease_expired ? '租约已过期，等待助手重新领取' : labels[job.status] || job.status;
-      const line = element('p', stage + ' · ' + status);
+      const line = element('p', (job.trial_id ? '样本试跑（批次 ' + job.sample_run + '，素材 ' + job.sample_material + '） · ' : '') + stage + ' · ' + status);
       if (job.bot_name) line.append(' · ' + job.bot_name);
       if (job.run_id) line.append(' ', button('打开批次 ' + job.run_id, async () => {
         const run = await request('/' + job.run_id);
         if (session === current) await show(run);
       }));
       if (job.error?.message) line.append(' · ' + job.error.message);
+      if (job.trial_result) {
+        const result = job.trial_result;
+        line.append(element('span',' · 清洗决定：' + result.decision));
+        if (job.stage_id === 'analysis') {
+          for (const insight of result.insights) line.append(element('span',' · ' + insight.pain_point + '（原话：' + insight.quote + '）'));
+          if (job.activated) line.append(' · 此模板曾启用');
+          else if (!result.insights.length) line.append(' · 没有可核对的发现，请换一条样本试跑。');
+          else line.append(' ',button('启用这组分工', async () => {
+            await api(session.path + '/trials/' + job.trial_id + '/activate','POST',{});
+            if (current === session) await render(session);
+          }));
+        }
+      }
       if (job.retry_id) line.append(' · 已重新派发');
       else if (job.status === 'failed') line.append(' ', button('重新派发' + stage, async () => {
         await api(session.path + '/jobs/' + encodeURIComponent(job.job_id) + '/retry', 'POST', {});
@@ -64,6 +77,7 @@
     guide.append(element('p', '兼容 OpenAI 接口的模型可在项目目录启动随附程序。把下面的模型地址和名称换成自己的，按提示输入助手密钥和模型密钥。每个独立助手可以运行一个程序。'), element('pre', '.venv/bin/python tools/model_stage_worker.py --project ' + session.project + ' --model-base https://你的模型服务/v1 --model 你的模型名称'));
     guide.append(element('p', '采集助手需要能读取真实来源。随附程序用 --records 指定已经采到的 JSON 记录。要按目标搜索平台，请接入能访问该平台的采集 Bot。'));
     board.append(guide);
+    guide.append(element('p','Grok 模型可通过 xAI 的模型 API 使用。独立云 Agent 支持工作台的 HTTPS 异步任务协议时，用下面的方式连接，按提示输入两份独立密钥。会话分享链接不能直接领取任务。'),element('pre','.venv/bin/python tools/model_stage_worker.py --project '+session.project+' --agent-base https://你的服务/agent'));
     const assistants = element('div');
     function showAssistants(bots) {
       assistants.replaceChildren();
@@ -82,6 +96,36 @@
     showAssistants(data.bots);
     board.append(assistants);
     const jobs = element('div');
+    const template = element('section','','narrowCard');
+    template.append(element('h3','双助手分工试跑'),element('p','内置采集 → 助手清洗 → 助手分析 → 内置选题。启用后会替换本项目四个阶段的分工，保留已保存的任务说明。'));
+    const targets = {};
+    for (const stage of ['cleaning','analysis']) {
+      const select = element('select');
+      select.add(new Option('选择已配置的助手',''));
+      for (const bot of data.bots.filter(item => item.enabled && item.token_set)) select.add(new Option(bot.name,bot.id));
+      targets[stage] = select;
+      template.append(field(stages[stage][0] + '交给',select));
+    }
+    const run = element('input');
+    run.type = 'number'; run.min = '1';
+    const sample = element('select');
+    let loaded = null;
+    run.addEventListener('input', () => { loaded = null; sample.replaceChildren(); });
+    template.append(field('真实素材的批次编号',run),button('查看本批素材',async () => {
+      const id = Number(run.value);
+      if (!(id > 0)) throw Error('请填写批次编号');
+      const batch = await request('/' + id);
+      if (current !== session || Number(run.value)!==id) return;
+      if (String(batch.project_id)!==String(session.project)) throw Error('请选择本项目的批次');
+      sample.replaceChildren();
+      for (const row of batch.payload.materials.filter(item => item.body?.trim())) sample.add(new Option(row.id + ' · ' + row.title,row.id));
+      loaded = id;
+    }),field('仅发送这条素材',sample),element('p','试跑会把选中素材和项目画像交给所选助手，使用云模型可能计费。结果只保存在试跑记录中。'),button('发送样本试跑',async () => {
+      if (!loaded || !sample.value || !targets.cleaning.value || !targets.analysis.value) throw Error('请先选择两个阶段的助手和一条素材');
+      await api(session.path + '/trials','POST',{run_id:loaded,material_id:Number(sample.value),cleaning:targets.cleaning.value,analysis:targets.analysis.value});
+      await displayJobs(session,jobs);
+    }));
+    board.append(template);
     for (const [id, [title, purpose]] of Object.entries(stages)) {
       const binding = data.bindings.find(item => item.stage_id === id) || {};
       const card = element('section', '', 'narrowCard');

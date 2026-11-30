@@ -5,6 +5,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import PureWindowsPath
+from statistics import median
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -114,6 +115,20 @@ def load_posts(conn, project, post_id=None, *, ids=None):
                     SELECT count(*) AS works,round(avg(views)) AS views,round(avg(engagements)) AS engagements
                     FROM samples WHERE pos=1''',(age,project,target['platform'],target['account'],target['id'],
                     review['published_at'],age*.8,age*1.2)).fetchone())
+                minute = int(age // 60)
+                peers = conn.execute('''WITH samples AS (
+                    SELECT m.views,m.engagements,m.target_id,row_number() OVER (PARTITION BY m.target_id
+                    ORDER BY abs(unixepoch(m.sampled)-unixepoch(r.published_at)-?),m.sampled) AS pos
+                    FROM publication_metrics m JOIN publication_reviews r ON r.target_id=m.target_id
+                    JOIN publishing_targets t ON t.id=m.target_id JOIN publishing_posts p ON p.id=t.post_id
+                    WHERE p.project_id=? AND t.platform=? AND t.account=? AND t.status='published' AND r.published_at<?
+                    AND unixepoch(m.sampled)-unixepoch(r.published_at) BETWEEN ? AND ?)
+                    SELECT views,engagements FROM samples WHERE pos=1 ORDER BY views,target_id''',
+                    (age,project,target['platform'],target['account'],review['published_at'],minute*60,minute*60+59)).fetchall()
+                def medians(rows):
+                    return {field: median(row[field] for row in rows) for field in ('views','engagements')} if rows else None
+                target['same_age'] = dict(minutes=minute, works=len(peers), median=medians(peers),
+                                          without_highest=medians(peers[:-1]))
     return list(posts.values())
 
 

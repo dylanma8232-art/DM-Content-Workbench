@@ -1,4 +1,10 @@
 import json
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ssl
+import shutil
+import subprocess
+from threading import Thread
 import sqlite3
 import tempfile
 import unittest
@@ -57,6 +63,111 @@ class StageWorkerTests(unittest.TestCase):
         self.run_job(handle)
         self.assertEqual(calls, ['/v1/chat/completions', '/api/projects/demo/bots/jobs/abc/finish',
                                  '/api/projects/demo/bots/jobs/abc/finish'])
+
+    def test_unconfirmed_trial_attempt_reports_for_manual_recovery(self):
+        self.job['trial_id'] = 'sample'
+        key = hashlib.sha256((self.prefix+'/jobs/abc').encode()).hexdigest()
+        self.db.execute('INSERT INTO attempts(id) VALUES(?)',(key,))
+        def finish(request):
+            self.assertEqual(request.url.path,'/api/projects/demo/bots/jobs/abc/finish')
+            self.assertEqual(json.loads(request.content)['error']['code'],'unconfirmed_call')
+            return httpx.Response(200,json=dict(job_id='abc',status='failed',trial_id='sample'))
+        with self.assertRaises(worker.JobFailed):
+            self.run_job(finish)
+
+    @unittest.skipUnless(shutil.which('openssl'),'Requires openssl to generate a temporary TLS certificate')
+    def test_https_async_resume_and_credentials(self):
+        posts, polls, local_calls = [], [], []
+        remote_jobs = {}
+        result = json.loads(self.content)
+        class Agent(BaseHTTPRequestHandler):
+            def log_message(self,*args):
+                pass
+
+            def reply(self,code,data):
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                posts.append((self.path,self.headers['Authorization'],self.headers['Idempotency-Key'],body))
+                request_id = body['request_id']
+                if request_id not in remote_jobs:
+                    remote_jobs[request_id] = 'task_'+str(len(remote_jobs)+1)
+                self.reply(503 if len(posts)<=3 else 202,dict(request_id=request_id,job_id=remote_jobs[request_id],status='queued'))
+
+            def do_GET(self):
+                polls.append((self.path,self.headers['Authorization']))
+                request_id = posts[0][2]
+                self.reply(503 if len(polls)<=3 else 200,dict(request_id=request_id,job_id=remote_jobs[request_id],status='succeeded',result=result))
+
+        def local(request):
+            self.assertEqual(request.headers['Authorization'],'Bearer worker')
+            local_calls.append(request.url.path)
+            if request.url.path.endswith('/renew'):
+                return httpx.Response(200,json={'lease_expires_at':(datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat()})
+            self.assertTrue(request.url.path.endswith('/finish'))
+            self.assertEqual(json.loads(json.loads(request.content)['result']['content']),result)
+            if local_calls.count(request.url.path)==1:
+                raise httpx.ReadTimeout('lost receipt')
+            return httpx.Response(200,json=dict(job_id='abc',status='succeeded'))
+
+        with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1',0),Agent) as server:
+            root = Path(folder)
+            conf, cert, key = root/'tls.cnf',root/'cert.pem',root/'key.pem'
+            conf.write_text('[req]\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=CA:TRUE\n')
+            subprocess.run(['openssl','req','-new','-x509','-nodes','-newkey','rsa:2048','-days','1','-config',str(conf),
+                            '-subj','/CN=localhost','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert,key)
+            server.socket = tls.wrap_socket(server.socket,server_side=True)
+            thread = Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            self.args.agent_base = f'https://127.0.0.1:{server.server_port}/agent'
+            self.args.agent_token = 'fixture-cloud'
+            self.args.poll_seconds = 0.1
+            try:
+                for attempt,error in enumerate((worker.ResumeLater,worker.ResumeLater,worker.WorkerError,None)):
+                    self.job['lease_id'] = 'lease-'+str(attempt)
+                    self.job['lease_expires_at'] = (datetime.now(timezone.utc)+timedelta(seconds=0.45)).isoformat()
+                    journal = sqlite3.connect(root/'journal.db')
+                    try:
+                        journal.execute('CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,terminal TEXT)')
+                        with httpx.Client(transport=httpx.MockTransport(local)) as client, httpx.Client(
+                                verify=ssl.create_default_context(cafile=str(cert)),trust_env=False) as cloud:
+                            if error:
+                                with self.assertRaises(error):
+                                    worker.process_job(client,journal,self.args,self.prefix,self.job,agent_client=cloud)
+                            else:
+                                worker.process_job(client,journal,self.args,self.prefix,self.job,agent_client=cloud)
+                    finally:
+                        journal.close()
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(4,len(posts))
+        self.assertEqual(1,len({item[2] for item in posts}))
+        for path,auth,request_id,body in posts:
+            self.assertEqual((path,auth,body),('/agent/jobs','Bearer fixture-cloud',dict(
+                request_id=request_id,stage_id='cleaning',payload=self.payload)))
+        self.assertEqual(len(remote_jobs),1)
+        self.assertEqual(polls,[('/agent/jobs/task_1','Bearer fixture-cloud')]*4)
+        self.assertTrue(any(path.endswith('/renew') for path in local_calls))
+
+    def test_async_agent_refuses_redirect_and_url_as_job_id(self):
+        for response in (httpx.Response(307,headers={'Location':'https://other.invalid/jobs'}),
+                         httpx.Response(202,json=dict(request_id='req',job_id='https://other.invalid',status='queued'))):
+            seen = []
+            def handle(request):
+                seen.append(str(request.url))
+                return response
+            with httpx.Client(transport=httpx.MockTransport(handle),follow_redirects=True) as client:
+                args = SimpleNamespace(agent_base='https://agent.invalid/path',agent_token='remote')
+                with self.assertRaises(worker.WorkerError):
+                    worker.async_result(client,self.db,args,self.job,'req',None,[])
+            self.assertEqual(seen,['https://agent.invalid/path/jobs'])
+        with self.assertRaises(worker.WorkerError): worker.agent_endpoint('http://localhost')
 
     def test_provider_error_is_sanitized_and_not_retried(self):
         calls = []

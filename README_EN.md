@@ -2,7 +2,9 @@
 
 # DM Content Workbench (`DM-Content-Workbench`)
 
-**Collect materials, find quote-backed topics, review draft versions, fill publishing forms, and track daily account stats — all in one local web workspace**
+**Turn source posts and reader questions into a pool of topics. Start with the daily top three, check the original evidence, and choose what to write.**
+
+Preview topic preferences against an earlier batch in project settings. The workflow page opens the daily shortlist and full pool. Drafting, review and publication tracking are optional after selection. [Requirements and acceptance criteria (Chinese)](documents/选题工作台完整需求单.md)
 
 Version 2.1 adds per-work comment sampling (0–20), comparisons of 2–20 peer accounts by collection date, and a daily shortlist backed by the full candidate pool. Assign separate assistants to cleaning, analysis and topic selection in project settings. Start the bundled worker on the workbench computer to connect a cloud model. [Worker setup](documents/阶段助手接入.md) · [Release notes](CHANGELOG.md)
 
