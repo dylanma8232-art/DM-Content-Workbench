@@ -312,7 +312,7 @@ def board(conn, project, day, settings):
             gaps.append('缺可打开的原文链接')
         entry['gaps'] = gaps
         if run_id:
-            entry.update(run_id=run_id, rule_version=version)
+            entry.update(run_id=run_id, rule_version=version, candidate_key=topic.get('key'))
         matches = [rule for rule in rules_by_version[version] if key(rule['keyword']) in problem_key]
         adjustment = sum(1 if rule['direction'] == 'promote' else -1 for rule in matches)
         entry['rank_reason'] = (f'复盘规则净调整 {adjustment:+d}，角度倾向 {angle_score:+d}，'

@@ -420,8 +420,8 @@ def verify(page, url, captures):
     page.locator(".mediaModeCard[data-accept='.pdf']").click()
     expect(page.locator("#file")).to_have_attribute("accept", ".pdf")
     for filename, title, body in [
-        ("访谈记录.csv", "周末服务需求", "读者希望周末增加开馆时间。"),
-        ("实地观察.csv", "社区阅读观察", "读者提到周末工作人员数量不足。"),
+        ("访谈记录.csv", "周末服务需求", "如何延长周末开放时间？读者希望能在晚饭后借书。"),
+        ("实地观察.csv", "社区阅读观察", "怎样延长周末开放时间？周末工作人员数量不足。"),
     ]:
         page.locator("#heroImportBtn").click()
         page.locator("#file").set_input_files(

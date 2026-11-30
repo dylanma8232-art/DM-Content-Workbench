@@ -45,7 +45,8 @@ class ProcessingSettingsTests(unittest.TestCase):
         self.assertNotIn('synthetic-', result.text)
         self.assertTrue(result.json()['model_key_saved'])
         self.assertEqual(result.json()['mode'], 'custom')
-        self.assertEqual((self.root / '.dm.env').stat().st_mode & 0o777, 0o600)
+        if os.name == 'posix':
+            self.assertEqual((self.root / '.dm.env').stat().st_mode & 0o777, 0o600)
         os.environ.clear()
         restarted = self.new_client()
         result = restarted.get('/api/processing-settings')

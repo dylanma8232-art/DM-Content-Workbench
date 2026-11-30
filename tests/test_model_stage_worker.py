@@ -360,7 +360,8 @@ class StageWorkerTests(unittest.TestCase):
                 workbench.post(prefix + '/jobs', json={'stage_id': 'collection', 'goal': '模拟'}).raise_for_status()
                 self.args.model_base = f'http://127.0.0.1:{provider.server_port}/v1'
                 self.args.records = Path(folder) / 'records.json'
-                self.args.records.write_text('[{"title":"模拟标题","url":"https://example.invalid/a","body":"模拟正文"}]')
+                self.args.records.write_text('[{"title":"模拟标题","url":"https://example.invalid/a","body":"模拟正文"}]',
+                                             encoding='utf-8')
 
                 def forward(request):
                     reply = workbench.post(request.url.path, json=json.loads(request.content),

@@ -56,7 +56,7 @@ class LocalASRTests(unittest.TestCase):
         for path, error in [
             (self.root / "missing", FileNotFoundError),
             (self.root, ValueError), (empty, ValueError),
-            ("https://example.com/audio.wav", FileNotFoundError),
+            ("https://example.com/audio.wav", ValueError),
         ]:
             with self.subTest(path=path), patch.object(local_asr.importlib, "import_module") as load:
                 with self.assertRaises(error):

@@ -2050,7 +2050,8 @@ async function refreshOverview() {
           const board = await api(base + '/signals');
           if (!current()) return;
           shelf.replaceChildren();
-          for (const topic of board.shortlist) line(shelf, topic.problem, topic.reason, () => window.openLibrary('topics'));
+          for (const topic of board.shortlist) line(shelf, topic.problem, topic.reason, () => window.openLibrary('topics',
+            topic.run_id && topic.candidate_key != null ? {run_id:topic.run_id, key:topic.candidate_key} : {}));
           if (!board.shortlist.length) shelf.append(element('p', emptyText));
           return;
         }

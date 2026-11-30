@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 
@@ -70,7 +71,10 @@ def transcribe(path: str, model_id: str = DEFAULT_MODEL) -> dict:
     this adapter never substitutes text when inference fails. A complete Hub
     cache is used offline; otherwise mlx-whisper resolves the requested repo.
     """
-    audio = Path(path).expanduser().resolve(strict=True)
+    raw_path = os.fspath(path)
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw_path) and not os.path.splitdrive(raw_path)[0]:
+        raise ValueError("Audio path must be a local regular file")
+    audio = Path(raw_path).expanduser().resolve(strict=True)
     if not audio.is_file():
         raise ValueError("Audio path must be a local regular file")
     size = audio.stat().st_size

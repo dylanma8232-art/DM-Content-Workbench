@@ -46,7 +46,10 @@ class ServiceCredentialsTests(unittest.TestCase):
             'DM_MODEL_KEY': 'synthetic-secret-model',
         })
         result = self.client.get('/api/service-credentials')
-        self.assert_metadata(result, True, ['DM_API_TOKEN_A', 'DM_API_TOKEN_Z'])
+        aliases = ['DM_API_TOKEN_A', 'DM_API_TOKEN_Z']
+        if os.name == 'nt':
+            aliases.insert(1, 'DM_API_TOKEN_LOWER')
+        self.assert_metadata(result, True, aliases)
         self.assertNotIn('private-model-name', result.text)
         self.assertFalse((self.root / '.dm.env').exists())
 
@@ -59,7 +62,8 @@ class ServiceCredentialsTests(unittest.TestCase):
                                  'DM_API_TOKEN_MAIN': 'synthetic-secret-api'})
         for name, value in saved.items():
             self.assertEqual(os.environ[name], value)
-        self.assertEqual((self.root / '.dm.env').stat().st_mode & 0o777, 0o600)
+        if os.name == 'posix':
+            self.assertEqual((self.root / '.dm.env').stat().st_mode & 0o777, 0o600)
         os.environ.clear()
         self.assert_metadata(self.new_client().get('/api/service-credentials'), True, ['DM_API_TOKEN_MAIN'])
 
