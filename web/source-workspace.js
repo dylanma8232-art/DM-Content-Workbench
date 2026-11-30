@@ -43,6 +43,10 @@
     function draw(report, difference='') {
       panel.replaceChildren(element('h3','媒体提取结果'));
       for (const [label, present] of Object.entries(report.parts)) panel.append(element('p',label+' · '+(present?'已取得':'未取得')));
+      if (report.comments) {
+        const {count,limit,reason} = report.comments;
+        panel.append(element('p',`评论实收 ${count}/${limit} 条${reason ? ' · '+reason : ''}`));
+      }
       if (report.speech) {
         const transcript=element('details');transcript.append(element('summary','查看字幕或转写'),element('p',report.speech));panel.append(transcript);
       }

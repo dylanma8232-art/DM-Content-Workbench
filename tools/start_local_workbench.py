@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import webbrowser
 
 import httpx
 from dotenv import load_dotenv
@@ -35,7 +36,7 @@ def start_service(folder, name, python, application, port, health_path, matches)
     with log_path.open('ab') as log:
         process = subprocess.Popen([str(python), '-m', 'uvicorn', application,
             '--host', '127.0.0.1', '--port', str(port), '--workers', '1'],
-            cwd=ROOT, env=os.environ.copy(), stdout=log, stderr=log, start_new_session=True)
+            cwd=ROOT, env=os.environ.copy(), stdout=log, stderr=log, start_new_session=os.name != 'nt')
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -51,10 +52,11 @@ def start():
     load_dotenv(ROOT / '.dm.env', override=True)
     folder = ROOT / '.dm-data'
     folder.mkdir(exist_ok=True)
-    receipt = {'workbench': start_service(folder, 'workbench', ROOT / '.venv/bin/python',
+    interpreter = Path('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    receipt = {'workbench': start_service(folder, 'workbench', ROOT / '.venv' / interpreter,
         'app:app', 8765, '/api/setup', lambda health: 'project_id' in health and 'complete' in health)}
     try:
-        receipt['engine'] = start_service(folder, 'engine', ROOT / '.venv-local-ai/bin/python',
+        receipt['engine'] = start_service(folder, 'engine', ROOT / '.venv-local-ai' / interpreter,
             'local_ai:app', 8770, '/health', lambda health: health.get('service') == 'dm-local-ai')
     except (RuntimeError, OSError) as exc:
         receipt['engine'] = {'status': 'unavailable', 'detail': str(exc)}
@@ -65,4 +67,5 @@ def start():
 
 
 if __name__ == '__main__':
-    start()
+    receipt = start()
+    webbrowser.open(receipt['workbench']['url'])

@@ -3,6 +3,18 @@
   const fields = form.elements;
   const list = byId('taskList');
   const notice = byId('taskNotice');
+  const lanes = {peer: '同赛道账号', scene: '生活与工作场景', trend: '站内热议', own: '本号读者提问'};
+  function laneField(initial) {
+    const label = element('label', '读者评论归入');
+    const select = element('select');
+    select.name = 'signal_lane';
+    if (!initial) select.add(new Option('按任务类型（账号归同赛道，话题归站内热议）', ''));
+    for (const [value, name] of Object.entries(lanes)) select.add(new Option(name, value));
+    select.value = initial || '';
+    label.append(select);
+    return label;
+  }
+  form.querySelector('.taskOptions').before(laneField());
   const platformNames = [['xiaohongshu', '小红书'], ['bilibili', 'B站'], ['douyin', '抖音'], ['instagram', 'Instagram'], ['tiktok', 'TikTok'], ['x', 'X']];
   let session;
 
@@ -45,7 +57,12 @@
     labelInput.oninput = () => { draft.collector_label = labelInput.value; };
     collector.append(labelInput);
     editor.append(collector);
-    for (const [key, label, min, max] of [['limit', '每次最多采集（条）', 1, 50], ['minutes', '更新周期（分钟，0 为手动）', 0, 43200]]) {
+    const lane = laneField(draft.signal_lane);
+    const select = lane.querySelector('select');
+    select.disabled = ctx.busy.has(task.id);
+    select.onchange = () => { draft.signal_lane = select.value; };
+    editor.append(lane);
+    for (const [key, label, min, max] of [['limit', '每次最多采集（条）', 1, 50], ['comment_limit', '每件作品评论上限（0 为关闭）', 0, 20], ['minutes', '更新周期（分钟，0 为手动）', 0, 43200]]) {
       const field = element('label', label);
       const input = element('input');
       Object.assign(input, {name: key, type: 'number', min, max, required: true, value: draft[key]});
@@ -64,7 +81,7 @@
       if (!current(ctx) || ctx.busy.has(task.id)) return;
       ctx.busy.add(task.id); render(ctx);
       try {
-        const updated = await api(`${ctx.path}/${task.id}`, 'PUT', {limit: Number(draft.limit), minutes: Number(draft.minutes), collector_label: draft.collector_label.trim()});
+        const updated = await api(`${ctx.path}/${task.id}`, 'PUT', {limit: Number(draft.limit), comment_limit: Number(draft.comment_limit), minutes: Number(draft.minutes), collector_label: draft.collector_label.trim(), signal_lane: draft.signal_lane});
         if (!current(ctx)) return;
         ctx.tasks = ctx.tasks.map(row => row.id === updated.id ? updated : row);
         ctx.edit = null;
@@ -78,6 +95,55 @@
       }
     };
     return editor;
+  }
+
+  function authorDiscovery(ctx, task) {
+    const panel = element('details', '', 'taskDiscovery');
+    const summary = element('summary', '发现竞品候选作者');
+    const results = element('div');
+    results.setAttribute('aria-live', 'polite');
+    panel.append(summary, element('p', '仅统计本话题已收录的作品，按去重作品数显示前 20 位。只有昵称时，同名作者可能合并，请到原作核对身份。', 'fieldHelp'), results);
+    panel.open = ctx.discoveryId === task.id;
+    panel.ontoggle = async () => {
+      if (!current(ctx) || !panel.isConnected) return;
+      if (!panel.open) {
+        if (ctx.discoveryId === task.id) ctx.discoveryId = null;
+        return;
+      }
+      ctx.discoveryId = task.id;
+      results.textContent = '正在读取已收录作品…';
+      try {
+        const data = await api(ctx.path + '/' + task.id + '/authors');
+        if (!current(ctx) || !panel.isConnected || !panel.open) return;
+        results.replaceChildren();
+        if (!data.total) results.textContent = '暂无可识别的作者。完成话题采集后，可在这里查看候选。';
+        for (const candidate of data.authors) {
+          const row = element('div', '', 'taskCandidate');
+          const sample = element('a', candidate.title || '查看原作');
+          Object.assign(sample, {href: candidate.url, target: '_blank', rel: 'noopener noreferrer'});
+          row.append(element('strong', candidate.author + ' · ' + candidate.count + ' 部作品'), sample);
+          if (candidate.task_id) {
+            row.append(button('查看已有账号任务', () => window.collectionTasks.focusTask(candidate.task_id), 'ghost'));
+          } else {
+            row.append(button('填写账号跟踪任务', () => {
+              if (!current(ctx) || ctx.creating) return;
+              fields.platform.value = task.platform;
+              fields.mode.value = 'account';
+              fields.query.value = candidate.query;
+              syncPlatformPicker(form);
+              updateQueryLabel();
+              notice.textContent = candidate.query ? '已从原作链接填入账号标识。核对后点击「添加采集任务」。' :
+                '已选好平台。请从「' + candidate.author + '」的原作核对账号标识或复制作者主页，再添加任务。';
+              fields.query.focus();
+            }, 'secondary'));
+          }
+          results.append(row);
+        }
+      } catch (error) {
+        results.textContent = '读取失败，请收起后重试。' + error.message;
+      }
+    };
+    return panel;
   }
 
   function render(ctx) {
@@ -94,12 +160,24 @@
       const statuses = {ready: '等待采集', reading: running ? '正在提取与解析' : '上次执行已超时，可重新采集', browser: '需要平台登录或浏览器继续', completed: '本轮已完成', failed: '采集失败'};
       row.append(element('h3', `${platform} · ${task.mode === 'topic' ? '话题' : '来源作者'}：${task.query}`),
         element('p', task.collector_label ? '采集账号备注：' + task.collector_label : '采集账号：浏览器当前登录的账号', 'cardHintInline'),
-        element('p', `${task.mode === 'topic' ? '话题' : '账号'} · 每次最多 ${task.limit} 条 · ${task.minutes ? (task.minutes % 60 ? `每 ${task.minutes} 分钟` : `每 ${task.minutes / 60} 小时`) : '手动采集'}`, 'cardHintInline'),
+        element('p', `${task.mode === 'topic' ? '话题' : '账号'} · 每次最多 ${task.limit} 件作品 · 每件最多 ${task.comment_limit ?? 20} 条评论 · ${task.minutes ? (task.minutes % 60 ? `每 ${task.minutes} 分钟` : `每 ${task.minutes / 60} 小时`) : '手动采集'}`, 'cardHintInline'),
         element('p', `最近采集：${statuses[task.status] || '等待采集'}${task.message ? ' · ' + task.message : ''}`, 'sourceStatus'));
       const actions = element('div', '', 'formActions');
       const receipt = task.result;
       if (receipt?.received != null) row.append(element('p',
         `读取 ${receipt.received} · 本批收录 ${receipt.imported} · 来源新增 ${receipt.source_added} / 更新 ${receipt.source_updated} / 重复 ${receipt.source_duplicates ?? receipt.duplicates} · 跳过低质量 ${receipt.skipped_quality ?? 0} · 当前缺项 ${task.batch_partial}`, 'cardHintInline'));
+      if (receipt?.coverage) {
+        const counts = Object.entries(receipt.coverage).map(([part, value]) => part + ' ' + value.available + '/' + value.total);
+        if (counts.length) row.append(element('p', '本轮取得 / 适用素材数 · ' + counts.join(' · '), 'cardHintInline'));
+      }
+      if (receipt?.comment_feedback?.length) {
+        const details = element('details');
+        details.append(element('summary','查看每件作品的评论采集结果'));
+        for (const work of receipt.comment_feedback) {
+          details.append(element('p',work.title+' · '+work.count+'/'+work.limit+' 条评论'+(work.reason ? ' · '+work.reason : '')));
+        }
+        row.append(details);
+      }
       const needsBrowser = task.status === 'browser';
       if (task.minutes && task.due) {
         const schedule = needsBrowser ? '本轮等待你在扩展中确认。' : '下次计划采集：' + new Date(task.due * 1000).toLocaleString('zh-CN', {hour12:false}) + '（到期后请用扩展继续）';
@@ -133,13 +211,14 @@
         if (current(ctx)) window.openLibrary('materials', {run_id: batch, partial_only: true});
       }, 'ghost'));
       const edit = button('修改采集设置', () => {
-        ctx.edit = {id: task.id, limit: task.limit, minutes: task.minutes, collector_label: task.collector_label || ''};
+        ctx.edit = {id: task.id, limit: task.limit, comment_limit: task.comment_limit ?? 20, minutes: task.minutes, collector_label: task.collector_label || '', signal_lane: task.signal_lane};
         render(ctx);
         list.querySelector('form input')?.focus();
       }, 'ghost');
       edit.disabled = ctx.busy.has(task.id) || !!ctx.edit || task.lease_until * 1000 > Date.now();
       actions.append(edit, remove);
       row.append(actions);
+      if (task.mode === 'topic') row.append(authorDiscovery(ctx, task));
       if (ctx.edit?.id === task.id) row.append(settingsForm(ctx, task));
       list.append(row);
       if (row.dataset.taskId === taskId) {
@@ -229,7 +308,7 @@
     form.querySelector('button[type=submit]').disabled = true;
     try {
       const collector = fields.collector_label.value.trim();
-      await api(ctx.path, 'POST', {platform: fields.platform.value, mode: fields.mode.value, query, limit: fields.limit.valueAsNumber, minutes: Number(fields.minutes.value), ...(collector && {collector_label: collector})});
+      await api(ctx.path, 'POST', {platform: fields.platform.value, mode: fields.mode.value, query, limit: fields.limit.valueAsNumber, comment_limit: fields.comment_limit.valueAsNumber, minutes: Number(fields.minutes.value), signal_lane: fields.signal_lane.value || null, ...(collector && {collector_label: collector})});
       if (!current(ctx)) return;
       if (fields.query.value.trim() === query) fields.query.value = '';
       notice.textContent = '采集任务已添加。点击「立即采集」开始，结果会进入素材库。';
@@ -265,7 +344,7 @@
   const drafts=new Map();
   function remember(){
     if(!session)return;
-    drafts.set(String(session.project),Object.fromEntries(['platform','mode','query','collector_label','limit','minutes'].map(name=>[name,form.elements[name].value])));
+    drafts.set(String(session.project),Object.fromEntries(['platform','mode','query','collector_label','limit','comment_limit','minutes','signal_lane'].map(name=>[name,form.elements[name].value])));
   }
   window.collectionTasks = {
     async focusTask(id) {

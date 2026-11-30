@@ -1,6 +1,7 @@
 """Keep extracted evidence separate from model interpretation, with explicit missing stages."""
 import time
 
+DEFERRED = '本轮处理时间已到，尚未完成图文或视频解析'
 SPEECH_MISSING = '未取得完整讲话内容，请检查字幕或语音转写服务'
 MEDIA_REASONS = {
     'ocr_unavailable': '图片文字识别未完成，请检查 OCR 工具和语言包',
@@ -38,7 +39,7 @@ def media_report(item):
     return {'parts': parts, 'speech': speech if '字幕或转写' in parts else '', 'missing': missing, 'status': item.get('processing_status'),
             'can_retry': parts.get('字幕或转写') is False and bool(item.get('url'))}
 
-def process(platform, rows, topic='', media_cache=None):
+def process(platform, rows, topic='', media_cache=None, checkpoint=None):
     import content_media
     import content_understanding
 
@@ -47,8 +48,8 @@ def process(platform, rows, topic='', media_cache=None):
     for source in rows:
         item = dict(source)
         if time.monotonic() >= deadline:
-            item.update(processing_status='partial', processing_missing=['本轮处理时间已到，尚未完成图文或视频解析'],
-                        analysis_status='unavailable')
+            item['processing_status'] = 'partial'
+            item['processing_missing'] = list(dict.fromkeys([DEFERRED, *item.get('processing_missing', [])]))
             results.append(item)
             continue
         try:
@@ -92,5 +93,7 @@ def process(platform, rows, topic='', media_cache=None):
             missing.append(item.get('analysis_error') or '内容理解未完成，请检查模型配置')
         item['processing_missing'] = list(dict.fromkeys(missing))
         item['processing_status'] = 'complete' if not missing else 'partial'
+        if checkpoint and not missing:
+            checkpoint(item)
         results.append(item)
     return results

@@ -25,6 +25,8 @@ import account_reporting
 import integrations
 import publishing
 import connections
+import content_media
+import subprocess
 import extraction
 from backup import copy_database, workspace_path
 from analysis import recommendations
@@ -35,6 +37,9 @@ import online_libraries
 import workflow_engine
 import service_credentials
 import draft_archive
+import reader_signals
+import peer_report
+import stage_bots
 from references import mount_references
 
 ROOT = Path(__file__).resolve().parent
@@ -141,10 +146,22 @@ class ImportForm(BaseModel):
     title_field: str = Field(default="title", max_length=100)
     min_length: int = Field(default=1, ge=1, le=10000)
     focus: str = Field(default="", max_length=200)
-    extracted_from: Literal["pdf", "media"] | None = None
+    extracted_from: Literal["pdf", "media", "image"] | None = None
+
+
+class CandidateStrategy(BaseModel):
+    profile: Literal['资讯跟进','工具实测','教程案例']
+    decision: Literal['可以写','先补证据','暂存']
+    angle: str = Field(min_length=1, max_length=500)
+    gap: str = Field(default='', max_length=500)
 
 
 class Action(BaseModel):
+    strategy: CandidateStrategy | None = None
+    reader_question: str = Field(default='', max_length=500)
+    hypothesis: str = Field(default='', max_length=500)
+    contribution: str = Field(default='', max_length=500)
+    main_metric: Literal['阅读／播放','互动',''] = ''
     stage: int = Field(ge=1, le=4)
     topic_id: int | None = None
     candidate_key: str | None = Field(default=None, max_length=100)
@@ -221,6 +238,8 @@ def initialize(conn):
         "CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, name TEXT UNIQUE, settings TEXT)"
     )
     conn.execute("INSERT OR IGNORE INTO projects VALUES(1,'默认项目','{}')")
+    reader_signals.initialize(conn)
+    stage_bots.initialize(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS variant_requests (
         source_id INTEGER NOT NULL, request_key TEXT NOT NULL, source_version INTEGER NOT NULL,
         variant_id INTEGER NOT NULL, PRIMARY KEY(source_id, request_key))''')
@@ -244,6 +263,7 @@ def initialize(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS seen(source INTEGER, key TEXT, hash TEXT, PRIMARY KEY(source,key))"
     )
+    initialize_material_index(conn)
     conn.execute("CREATE TABLE IF NOT EXISTS workspace(id TEXT PRIMARY KEY)")
     conn.execute('''CREATE TABLE IF NOT EXISTS platform_accounts (
         project_id INTEGER NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL,
@@ -294,10 +314,13 @@ class Rules(BaseModel):
     dedup_threshold: float = Field(default=.85, ge=.7, le=.99)
     exclude_terms: str = Field(default='', max_length=2000)
     remove_links: bool = False
+    require_source_url: bool = False
+    exclude_title_terms: str = Field(default='', max_length=2000)
     analysis_engine: Literal['evidence', 'model'] = 'evidence'
     evidence_count: int = Field(default=3, ge=1, le=5)
     analysis_max_tokens: int = Field(default=2000, ge=256, le=8000)
     topic_limit: int = Field(default=10, ge=1, le=20)
+    daily_topic_limit: int = Field(default=3, ge=1, le=3)
     min_topic_sources: int = Field(default=1, ge=1, le=10)
     target_words: int = Field(default=1200, ge=100, le=10000)
     writing_requirements: str = Field(default='', max_length=4000)
@@ -758,6 +781,18 @@ def update_cleaning(run_id: int, form: CleanDecisions):
         return persist(conn, run)
 
 
+class LinkPreview(BaseModel):
+    url: str = Field(min_length=1, max_length=4000)
+
+
+@app.post('/api/import-link-preview')
+def preview_link(form: LinkPreview):
+    item = connections.single_link(form.url)
+    if len(json.dumps([item], ensure_ascii=False)) > 1000000:
+        raise HTTPException(422, '网页正文超过单次导入上限，请分段导入')
+    return item
+
+
 @app.post("/api/import-preview")
 def preview_import(form: ImportForm):
     rows = clean(parse_materials(form), form.min_length)
@@ -770,7 +805,7 @@ def preview_import(form: ImportForm):
 
 @app.middleware("http")
 async def local_writes(request: Request, call_next):
-    if request.method in ("POST", "PUT", "DELETE") and request.headers.get("origin") not in (
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.headers.get("origin") not in (
         None,
         str(request.base_url).rstrip("/"),
     ):
@@ -876,12 +911,23 @@ def history(project_id: int = 1):
 def extract_file(file: UploadFile):
     filename = Path(file.filename or "").name
     suffix = Path(filename).suffix.lower()
-    if suffix not in extraction.MEDIA and suffix != ".pdf":
-        raise HTTPException(422, "请选择 PDF 或支持的音视频文件")
-    limit = 25_000_000 if suffix in extraction.MEDIA else 10_000_000
+    image = suffix in {'.png', '.jpg', '.jpeg', '.webp'}
+    if not image and suffix not in extraction.MEDIA and suffix != '.pdf':
+        raise HTTPException(422, '请选择图片、PDF 或支持的音视频文件')
+    limit = content_media.IMAGE_LIMIT if image else (25_000_000 if suffix in extraction.MEDIA else 10_000_000)
     content = file.file.read(limit + 1)
     if not content or len(content) > limit:
         raise HTTPException(422, f"文件为空或超过 {limit // 1_000_000} MB")
+    if image:
+        try:
+            body = content_media.ocr_image(content, time.monotonic() + 40)
+        except ValueError as exc:
+            raise HTTPException(422, '图片格式无效，请选择 PNG、JPEG 或 WebP') from exc
+        except (RuntimeError, OSError, subprocess.SubprocessError, TimeoutError) as exc:
+            raise HTTPException(422, '图片识字失败，请检查本机 OCR 工具和语言包') from exc
+        if not body.strip():
+            raise HTTPException(422, '图片中未识别到文字')
+        return {'type': 'image', 'content': json.dumps([{'title': filename, 'body': body}], ensure_ascii=False)}
     if suffix == ".pdf":
         rows = extraction.pdf_rows(content)
         rows = [
@@ -984,7 +1030,23 @@ def variant(run_id: int, intent: VariantRequest | None = None):
 @app.get("/api/runs/{run_id}")
 def detail(run_id: int):
     with database() as conn:
-        return get_run(conn, run_id)
+        run = get_run(conn, run_id)
+        if run['stage'] >= 3:
+            run['editorial_reviews'] = publishing.editorial_reviews(conn, run)
+        return run
+
+
+@app.get('/api/runs/{run_id}/assigned-assistant')
+def assigned_assistant(run_id: int):
+    with database() as conn:
+        run = conn.execute('SELECT project_id, stage FROM runs WHERE id=?', (run_id,)).fetchone()
+        if not run:
+            raise HTTPException(404, '找不到这次运行')
+        stage = {1:'cleaning', 2:'analysis', 3:'topic'}.get(run['stage'])
+        assistant = conn.execute('''SELECT bot.name FROM stage_bindings binding JOIN stage_bots bot
+            ON bot.project=binding.project AND bot.id=binding.bot
+            WHERE binding.project=? AND binding.stage=? AND bot.enabled''', (run['project_id'], stage)).fetchone()
+        return {'name': assistant['name'] if assistant else None}
 
 
 def topic_rows(data, materials, insights, stage):
@@ -1067,7 +1129,8 @@ def library_rows(run, kind, compact, query, partial_only=False):
             )
             if not compact:
                 raw = row.get('raw') or {}
-                item.update(original=row["body"], cleaned=body,
+                item.update(original=row["body"], cleaned=body, author=raw.get('author'),
+                            media_links=raw.get('media') if isinstance(raw.get('media'), list) else [],
                             content_level=raw.get('content_level'), depth_status=raw.get('depth_status'),
                             detail_error=raw.get('detail_error'), segments=raw.get('segments', []),
                             source_url=raw.get('url') or raw.get('link'), description_text=raw.get('description_text', ''),
@@ -1137,11 +1200,71 @@ def library_rows(run, kind, compact, query, partial_only=False):
                     }
                 )
             item["evidence"] = evidence
+            if kind == 'topics':
+                item.update(reader_signals.editorial_brief(item['title'], evidence))
+        if kind == 'topics':
+            item.update({field:topic[field] for field in ('hook','payoff','reason') if field in topic})
         matched = matches(item["title"], item["source"], body) or any(
             matches(materials[ident]["title"], materials[ident]["body"])
             for ident in ids
         )
         yield item, names, matched
+
+
+def initialize_material_index(conn):
+    existing = conn.execute("SELECT 1 FROM sqlite_master WHERE name='material_index_dirty'").fetchone()
+    conn.execute('CREATE TABLE IF NOT EXISTS material_index_dirty(run_id INTEGER PRIMARY KEY)')
+    conn.execute('''CREATE TABLE IF NOT EXISTS material_index(project INTEGER, run_id INTEGER, position INTEGER,
+        material_id INTEGER, source TEXT, status TEXT, partial INTEGER, search TEXT, PRIMARY KEY(run_id,position))''')
+    conn.execute('CREATE INDEX IF NOT EXISTS material_index_project ON material_index(project,run_id DESC,position)')
+    for event in ('INSERT', 'UPDATE'):
+        conn.execute(f'''CREATE TRIGGER IF NOT EXISTS material_dirty_{event} AFTER {event} ON runs BEGIN
+            INSERT OR IGNORE INTO material_index_dirty VALUES(NEW.id); END''')
+    conn.execute('''CREATE TRIGGER IF NOT EXISTS material_index_delete AFTER DELETE ON runs BEGIN
+        DELETE FROM material_index WHERE run_id=OLD.id;
+        DELETE FROM material_index_dirty WHERE run_id=OLD.id; END''')
+    if not existing:
+        conn.execute('INSERT OR IGNORE INTO material_index_dirty SELECT id FROM runs')
+
+
+def indexed_materials(conn, project, query, status, source, partial_only, offset, limit, compact):
+    dirty = '''SELECT r.id,r.name,r.stage,r.created,r.payload FROM material_index_dirty d
+               JOIN runs r ON r.id=d.run_id WHERE r.project_id=?'''
+    if conn.execute('SELECT 1 FROM (' + dirty + ') LIMIT 1', (project,)).fetchone():
+        conn.rollback()
+        conn.execute('BEGIN IMMEDIATE')
+        project_settings(conn, project)
+        dirty_ids = [row[0] for row in conn.execute('SELECT id FROM (' + dirty + ')', (project,))]
+        for ident in dirty_ids:
+            run = conn.execute('SELECT * FROM runs WHERE id=?', (ident,)).fetchone()
+            conn.execute('DELETE FROM material_index WHERE run_id=?', (run['id'],))
+            rows = library_rows(run, 'materials', False, '')
+            conn.executemany('INSERT INTO material_index VALUES(?,?,?,?,?,?,?,?)', (
+                (project, run['id'], pos, item['material_id'], names[0], item['status'],
+                 item.get('processing_status') == 'partial', '\x00'.join(
+                     item[field].casefold() for field in ('title','source','original','cleaned')))
+                for pos, (item, names, _) in enumerate(rows)))
+            conn.execute('DELETE FROM material_index_dirty WHERE run_id=?', (run['id'],))
+    scope = ' FROM material_index WHERE project=?' + (' AND partial=1' if partial_only else '')
+    facets = conn.execute('SELECT DISTINCT source,status' + scope, (project,)).fetchall()
+    params = [project]
+    for clause, value in [('source=?', source), ('status=?', status), ('instr(search,?)>0', query)]:
+        if value:
+            scope += ' AND ' + clause
+            params.append(value)
+    total = conn.execute('SELECT count(*)' + scope, params).fetchone()[0]
+    items = []
+    if offset < total:
+        page = conn.execute('SELECT run_id,material_id' + scope + ' ORDER BY run_id DESC,position LIMIT ? OFFSET ?',
+                            [*params, limit, offset]).fetchall()
+        wanted = {}
+        for row in page:
+            wanted.setdefault(row['run_id'], set()).add(row['material_id'])
+        for run_id, ids in wanted.items():
+            run = conn.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+            items.extend(item for item, _, _ in library_rows(run, 'materials', compact, '') if item['material_id'] in ids)
+    return {'items': items, 'total': total, 'sources': sorted({row[0] for row in facets}),
+            'statuses': sorted({row[1] for row in facets})}
 
 
 @app.get("/api/projects/{project_id}/library/{kind}")
@@ -1181,6 +1304,8 @@ def project_library(
     with database() as conn:
         conn.execute("BEGIN")
         project_settings(conn, project_id)
+        if kind == 'materials' and not preview and run_id is None and not since and not until:
+            return indexed_materials(conn, project_id, query, status, source, partial_only, offset, limit, compact)
         sql = "SELECT id,name,stage,created,payload FROM runs WHERE project_id=?"
         params = [project_id]
         if kind == "materials" and preview:
@@ -1248,9 +1373,33 @@ def evidence_text(data, topic):
                 continue
             body = item["body"]
             quotes[item["id"]] = matching_sentence(body, term, quotes[item["id"]])
-    return "\n\n".join(
-        f"素材 {item_id}：{quote[:1500]}" for item_id, quote in quotes.items()
-    )[:12000]
+    labels = [f'素材 {item_id}：' for item_id in quotes]
+    budget = max(0, 12000 - sum(map(len, labels)) - 2 * len(labels))
+    remaining = len(labels)
+    excerpts = []
+    for label, quote in zip(labels, quotes.values()):
+        limit = min(1500, budget // remaining)
+        excerpt = quote if len(quote) <= limit else quote[:max(0, limit - 1)] + '…'
+        excerpts.append(label + excerpt)
+        budget -= len(excerpt)
+        remaining -= 1
+    return '\n\n'.join(excerpts)
+
+
+@app.put('/api/runs/{run_id}/candidate-strategy/{key}')
+def save_candidate_strategy(run_id: int, key: str, form: CandidateStrategy):
+    with database() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        run = get_run(conn, run_id)
+        data = run['payload']
+        if run['stage'] != 3:
+            raise HTTPException(409, '选题阶段已经变更，请刷新')
+        keys = {str(row['key']) for row in data.get('recommendations', [])} if 'recommendations' in data else {str(row['id']) for row in data['insights']}
+        if key not in keys:
+            raise HTTPException(422, '候选不属于本批次')
+        data.setdefault('candidate_strategies', {})[key] = form.model_dump()
+        persist(conn, run)
+    return {'saved': True}
 
 
 @app.post("/api/runs/{run_id}/advance")
@@ -1334,6 +1483,9 @@ def advance(run_id: int, action: Action):
             candidate = next((row for row in candidates if row["key"] == key), None)
             if not candidate:
                 raise HTTPException(422, "请选择有原文依据的候选素材")
+            strategy = action.strategy.model_dump() if action.strategy else data.get('candidate_strategies', {}).get(key)
+            if strategy and strategy['decision'] != '可以写':
+                raise HTTPException(422, '请先保存候选判断；准备写稿时改为「可以写」')
             data["topic"] = {
                 "key": candidate["key"],
                 "id": candidate["ids"][0],
@@ -1343,6 +1495,13 @@ def advance(run_id: int, action: Action):
             }
             if candidate.get("term"):
                 data["topic"]["term"] = candidate["term"]
+            data['topic'].update({field:candidate[field] for field in ('hook','payoff') if field in candidate})
+            if strategy:
+                data['topic']['strategy'] = strategy
+            brief = {key: value.strip() for key, value in action.model_dump(include={
+                'audience','reader_question','contribution','hypothesis','main_metric'}).items() if value and value.strip()}
+            if brief:
+                data['topic']['brief'] = brief
         else:
             data['config'].update(action.model_dump(include={'target_words', 'writing_requirements', 'outline', 'generation_max_tokens'}, exclude_none=True))
             topic = data["topic"]
@@ -1356,6 +1515,7 @@ def advance(run_id: int, action: Action):
             data["generation"] = action.model_dump(
                 include={"style", "audience", "engine"}
             )
+            data['generation']['evidence'] = quote
             references = "\n".join(
                 f"- {source['title']}（素材 {source['id']}）" for source in sources
             )
@@ -1606,6 +1766,7 @@ def refresh(source_id: int):
                     "format": source["kind"],
                 }
                 run = insert_run(conn, source["name"], config, materials)
+                stage_bots.dispatch_collected_run(conn, run, 'cleaning')
             status = f"读取 {len(rows)} · 新增 {len(materials) - updated} · 更新 {updated} · 重复 {len(rows) - len(materials)}"
             conn.execute("""INSERT INTO batches(project_id,source_id,run_id,name,received,added,updated,duplicates)
                 VALUES(?,?,?,?,?,?,?,?)""", (source['project_id'],source_id,run['id'] if run else None,
@@ -2009,6 +2170,9 @@ def receipts(run_id: int):
 
 
 draft_archive.mount(app, database, get_run, project_settings)
+reader_signals.mount(app, database, project_settings)
+stage_bots.mount(app, database, project_settings, get_run, insert_run, persist)
+peer_report.mount(app, database, project_settings)
 service_credentials.mount(app, ROOT)
 online_libraries.mount(app, database, project_settings, insert_run)
 processing_settings.mount(app, ROOT)

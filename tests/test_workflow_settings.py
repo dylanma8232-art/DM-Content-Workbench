@@ -7,6 +7,13 @@ from test_workbench import WorkbenchFixture
 
 
 class WorkflowSettingsTests(WorkbenchFixture):
+    def test_project_source_and_title_filters(self):
+        self.client.put('/api/projects/1', json={'require_source_url': True, 'exclude_title_terms': '官方公告'}).raise_for_status()
+        form = {**self.form, 'content': '\n'.join(['名称,正文,链接', '官方公告,发布新版,https://example.org/news', '问题,如何操作,', '实测,测试成功,https://example.org/test'])}
+        run = self.client.post('/api/runs', json=form).json()['id']
+        result = self.client.post(f'/api/runs/{run}/advance', json={'stage': 1}).json()
+        self.assertEqual([item['reason'] for item in result['payload']['cleaned']], ['标题命中排除词：官方公告', '缺少来源链接', '保留'])
+
     def test_project_rules_roundtrip_and_execution(self):
         settings={'dedup_mode':'off','dedup_threshold':.9,'exclude_terms':'无关广告',
                   'remove_links':True,'analysis_engine':'evidence','evidence_count':2,

@@ -30,7 +30,7 @@ export function loginWall() {
 export async function collectTab(tabId,job,progress,confirmed = false) {
   if (job.task.collector_label && confirmed !== true) throw Error('请先核对并确认当前平台登录账号。');
   const {platform,mode,query,limit,url} = job.task;
-  const scope = {platform,mode,query,limit,url};
+  const scope = {platform,mode,query,limit,url,comment_limit:job.task.comment_limit ?? 20};
   const items = new Map();
   const visited = new Set();
   let documentId, idle = 0;
@@ -81,11 +81,13 @@ export async function collectTab(tabId,job,progress,confirmed = false) {
   await check();
   const records = [...items.values()].map(item => ({...item, content_level: item.body ? 'summary' : 'title_only', depth_status: 'detail_unavailable', detail_error: '详情尚未读取'}));
   let finalTarget = {tabId,documentIds:[documentId]};
+  if (!job.deepPermission) records.forEach(item => { item.comment_read_status = 'no_permission'; });
   if (job.deepPermission && records.length) {
     const deadline = Date.now() + 90_000;
     for (let i = 0; i < records.length; i++) {
       if (Date.now() >= Math.min(deadline, job.expires)) {
         records[i].detail_error = '本轮详情读取时间已到，再次采集可重试';
+        records[i].comment_read_status = 'time_limit';
         continue;
       }
       progress(`正在读取作品详情 ${i + 1} / ${records.length}，请保持弹窗打开。`);
@@ -102,13 +104,19 @@ export async function collectTab(tabId,job,progress,confirmed = false) {
         if (!loaded) throw Error('详情页加载超时');
         await pause(600);
         await checkWall({tabId});
-        await chrome.scripting.executeScript({target:{tabId}, func:collectDetail, args:[scope,item]});
+        const [initial] = await chrome.scripting.executeScript({target:{tabId}, func:collectDetail, args:[scope,item]});
+        if (!initial?.documentId || !initial.result) throw Error('详情页读取中断，请返回原任务重试。');
         await pause(350);
-        const [frame] = await chrome.scripting.executeScript({target:{tabId}, func:collectDetail, args:[scope,item]});
+        const [frame] = await chrome.scripting.executeScript({target:{tabId,documentIds:[initial.documentId]}, func:collectDetail, args:[scope,item,true]});
         if (!frame?.documentId || !frame.result) throw Error('详情页读取中断，请返回原任务重试。');
         finalTarget = {tabId,documentIds:[frame.documentId]};
         await checkWall(finalTarget);
         records[i] = frame.result;
+        if (frame.result.depth_status !== 'login_required' && !frame.result.transcript_segments?.length && initial.result.transcript_segments?.length) {
+          records[i].transcript_segments = initial.result.transcript_segments;
+          records[i].transcript_text = initial.result.transcript_text;
+          records[i].language = initial.result.language;
+        }
       } catch (error) {
         await readTab();
         throw error;
@@ -126,7 +134,7 @@ export function showCollection(tab,job) {
   const el = id => document.getElementById(id);
   const {platform,mode,query,limit} = job.task;
   document.querySelector('h1').textContent = 'DM 采集助手';
-  el('scope').textContent = `${platform} · ${mode === 'account' ? '账号' : '关键词搜索'} ${query} · 最多 ${limit} 条`;
+  el('scope').textContent = `${platform} · ${mode === 'account' ? '账号' : '关键词搜索'} ${query} · 最多 ${limit} 件作品 · 每件最多 ${job.task.comment_limit ?? 20} 条评论`;
   el('collection').hidden = false;
   const status = text => { el('status').textContent = text; };
   const confirmation = el('confirmed');

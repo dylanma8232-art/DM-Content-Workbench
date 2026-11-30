@@ -25,8 +25,14 @@ async function postDailyFromPage(origin, project, report) {
 }
 
 export async function postDaily(job, report) {
+  const status = await inWorkbench(job, postDailyFromPage, [job.project, report]);
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw Error('工作台页面未就绪或已跳转。');
+  return {ok: status >= 200 && status < 300, status};
+}
+
+export async function inWorkbench(job, func, args) {
   projectBase(job);
-  const {origin, project} = job;
+  const {origin} = job;
   const pattern = `http://${new URL(origin).hostname}/*`;
   if (!await chrome.permissions.contains({origins: [pattern]})) throw Error('缺少本机工作台权限。');
   const matches = tab => tab.url?.startsWith(`${origin}/`) && !tab.pendingUrl && !tab.discarded && tab.status === 'complete';
@@ -36,9 +42,9 @@ export async function postDaily(job, report) {
     for (let attempt = 0; attempt < 40; attempt++) {
       const current = await chrome.tabs.get(tab.id);
       if (matches(current)) {
-        const [frame] = await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: [0]}, world: 'ISOLATED', func: postDailyFromPage, args: [origin, project, report]});
-        if (frame?.frameId !== 0 || !Number.isInteger(frame.result) || frame.result < 100 || frame.result > 599) break;
-        return {ok: frame.result >= 200 && frame.result < 300, status: frame.result};
+        const [frame] = await chrome.scripting.executeScript({target: {tabId: tab.id, frameIds: [0]}, world: 'ISOLATED', func, args: [origin, ...args]});
+        if (frame?.frameId !== 0 || frame.result == null) break;
+        return frame.result;
       }
       if (existing || (current.pendingUrl && !current.pendingUrl.startsWith(`${origin}/`)) || (current.url && current.url !== 'about:blank' && !current.url.startsWith(`${origin}/`))) break;
       await new Promise(resolve => setTimeout(resolve, 200));

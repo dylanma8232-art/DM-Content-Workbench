@@ -1,6 +1,7 @@
 // Self-contained: used by both Chrome executeScript and public Playwright reads.
-export function collectDetail(task, item) {
-  const result = {...item, content_level: item.content_level || (item.body ? 'summary' : 'title_only'), depth_status:'detail_unavailable', detail_error:'详情页未提供可读取正文'};
+export function collectDetail(task, item, waitForComments = false) {
+  const commentLimit = task.comment_limit ?? item.comment_limit ?? 20;
+  const result = {...item, reader_comments: [], content_level: item.content_level || (item.body ? 'summary' : 'title_only'), depth_status:'detail_unavailable', detail_error:'详情页未提供可读取正文'};
   const patterns = {
     instagram:['www.instagram.com', /^\/(?:p|reel)\/([\w-]+)\/?$/],
     tiktok:['www.tiktok.com', /^\/@[\w.]+\/video\/(\d+)\/?$/],
@@ -10,11 +11,12 @@ export function collectDetail(task, item) {
     x:['x.com', /^\/[\w]+\/status\/(\d+)(?:\/photo\/\d+)?\/?$/]
   };
   const rule = patterns[task.platform];
+  result.comment_read_status = 'detail_unavailable';
   if (!rule) return result;
   const current = new URL(location.href);
   const match = rule[1].exec(current.pathname);
   if (current.protocol !== 'https:' || current.host !== rule[0] || !match || match[1] !== item.external_id) {
-    return {...result, depth_status:'login_required', detail_error:'页面跳转或要求登录，未读取目标作品详情'};
+    return {...result, comment_read_status:'login_required', depth_status:'login_required', detail_error:'页面跳转或要求登录，未读取目标作品详情'};
   }
   const visible = n => !!n?.getClientRects().length && getComputedStyle(n).visibility !== 'hidden';
   const specs = {
@@ -32,6 +34,51 @@ export function collectDetail(task, item) {
   }));
   const root = roots[0];
   if (!root) return result;
+  result.comment_read_status = 'read';
+  const seenComments = new Set();
+  function commentText(node, limit) {
+    if (!node || !visible(node) || node.closest('[hidden], [aria-hidden="true"], [inert]') ||
+        (node.checkVisibility && !node.checkVisibility({opacityProperty:true, visibilityProperty:true}))) return '';
+    return Array.from((node.innerText || '').trim()).slice(0, limit).join('');
+  }
+  function addComment(bodyNode, readerNode) {
+    const quote = commentText(bodyNode, 1000);
+    if (!quote) return;
+    const reader = commentText(readerNode, 100);
+    const key = JSON.stringify([quote, reader]);
+    if (!seenComments.has(key)) {
+      seenComments.add(key);
+      result.reader_comments.push({quote, reader});
+    }
+  }
+  const commentSpecs = {
+    xiaohongshu: ['.comments-container .comment-item', '.content .note-text', '.author .name'],
+    bilibili: ['#comment .root-reply-container, #comment .sub-reply-item', '.reply-content', '.user-name, .sub-user-name'],
+    instagram: ['[data-testid="comment"]', '[data-testid="comment-text"]', '[data-testid="comment-author"]'],
+    douyin: ['[data-e2e="comment-list"] [data-e2e="comment-item"]', '[data-e2e="comment-item-text"], [data-e2e="comment-level-1"]', '[data-e2e="comment-user-name"]'],
+    tiktok: [':is([data-e2e="comment-list"], [class*="DivCommentListContainer"]) :is([class*="DivCommentItemWrapper"], [data-e2e="comment-item"])', '[data-e2e="comment-level-1"]', '[data-e2e="comment-username-1"]']
+  };
+  const spec = commentSpecs[task.platform];
+  if (commentLimit && spec) {
+    const [rowSelector, quoteSelector, readerSelector] = spec;
+    const scope = ['tiktok', 'douyin'].includes(task.platform) ? (root.closest('main') || root.parentElement) : root;
+    for (const row of scope.querySelectorAll(rowSelector)) {
+      const own = selector => [...row.querySelectorAll(selector)].find(node => node.closest(rowSelector) === row && visible(node));
+      addComment(own(quoteSelector), own(readerSelector));
+      if (result.reader_comments.length >= commentLimit) break;
+    }
+  }
+  function readBiliThreads() {
+    const comments = root.querySelector?.('bili-comments')?.shadowRoot;
+    for (const thread of comments?.querySelectorAll('bili-comment-thread-renderer') || []) {
+      const reply = thread.shadowRoot?.querySelector('bili-comment-renderer')?.shadowRoot;
+      const richText = reply?.querySelector('bili-rich-text')?.shadowRoot;
+      const user = reply?.querySelector('bili-comment-user-info')?.shadowRoot;
+      addComment(richText?.querySelector('#contents'), user?.querySelector('#user-name'));
+      if (result.reader_comments.length >= commentLimit) break;
+    }
+  }
+  if (task.platform === 'bilibili' && result.reader_comments.length < commentLimit) readBiliThreads();
   const mediaSelectors = {
     xiaohongshu: '.note-slider img, .swiper-slide img, .media-container img',
     instagram: 'img[alt]', x: '[data-testid="tweetPhoto"] img',
@@ -83,6 +130,20 @@ export function collectDetail(task, item) {
       result.transcript_segments = segments;
       result.transcript_text = segments.map(segment => segment.text).join('\n');
       result.language = (track.language || '').slice(0,40);
+    }
+  }
+  if (commentLimit && task.platform === 'bilibili' && !result.reader_comments.length) {
+    const section = root.querySelector?.('#commentapp, bili-comments');
+    if (section && visible(section)) {
+      section.scrollIntoView({block:'start', behavior:'instant'});
+      if (waitForComments) return (async () => {
+        for (let attempt = 0; attempt < 10 && !result.reader_comments.length; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          if (location.href !== current.href || !root.isConnected) break;
+          readBiliThreads();
+        }
+        return result;
+      })();
     }
   }
   return result;

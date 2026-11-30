@@ -49,7 +49,7 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def public_endpoint(url):
+def public_endpoint(url, *, fixed_proxy_host=None):
     parsed = urlparse(url)
     if (
         parsed.scheme != "https"
@@ -68,7 +68,7 @@ def public_endpoint(url):
             if host.strip()
         }
         proxy_suffixes = {host.strip().lower() for host in os.getenv('DM_PUBLIC_PROXY_SUFFIXES', '').split(',') if host.strip()}
-        proxy_host = any(parsed.hostname.lower() == host or parsed.hostname.lower().endswith('.' + host) for host in proxy_suffixes)
+        proxy_host = parsed.hostname == fixed_proxy_host or any(parsed.hostname.lower() == host or parsed.hostname.lower().endswith('.' + host) for host in proxy_suffixes)
         fake_network = ipaddress.ip_network('198.18.0.0/15')
         proxy_address = bool(addresses) and proxy_host and (parsed.port or 443) == 443 and all(
             ipaddress.ip_address(entry[4][0]) in fake_network for entry in addresses)
@@ -83,8 +83,11 @@ def public_endpoint(url):
         raise HTTPException(502, '无法解析接口地址') from exc
 
 
-def fetch_source(url, headers=None):
-    public_endpoint(url)
+def fetch_source(url, headers=None, *, fixed_proxy_host=None):
+    if fixed_proxy_host:
+        public_endpoint(url, fixed_proxy_host=fixed_proxy_host)
+    else:
+        public_endpoint(url)
     try:
         with httpx.stream(
             "GET", url, headers=headers, timeout=12, follow_redirects=False
@@ -142,6 +145,43 @@ def webpage(url):
             "link": url,
         }
     ]
+
+
+def single_link(url):
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except ValueError as exc:
+        raise HTTPException(422, '链接格式无效') from exc
+    if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(422, '请输入公开 HTTPS 网页或帖子链接')
+    if parsed.hostname not in {'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'}:
+        row = webpage(url.strip())[0]
+        return {'title': row['title'], 'body': row['body'], 'url': row['link']}
+    match = re.fullmatch(r'/([A-Za-z0-9_]{1,15}|i/web)/status/([0-9]{1,20})/?', parsed.path)
+    if not match or port not in (None, 443):
+        raise HTTPException(422, '请粘贴单条 X 帖子的链接')
+    handle, post_id = match.groups()
+    route = '' if handle in {'i', 'i/web'} else '/' + handle
+    content, _ = fetch_source(f'https://api.fxtwitter.com{route}/status/{post_id}',
+                              {'Accept':'application/json', 'User-Agent':'DM-Content-Workbench/2.0'},
+                              fixed_proxy_host='api.fxtwitter.com')
+    try:
+        post = json.loads(content)['tweet']
+        if not isinstance(post, dict) or str(post.get('id')) != post_id:
+            raise ValueError()
+        body = post.get('text') or ''
+        author = post['author']['screen_name']
+        if not isinstance(body, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,15}', author):
+            raise ValueError()
+        media = [{'type': item.get('type'), 'url': item['url']} for item in (post.get('media') or {}).get('all', [])
+                 if isinstance(item, dict) and isinstance(item.get('url'), str) and item['url'].startswith('https://')]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(422, '未能取得这条公开帖子的完整记录') from exc
+    if not body.strip():
+        raise HTTPException(422, '这条帖子没有可导入的文字正文')
+    return {'title': body.splitlines()[0][:100] or author, 'body': body, 'author': '@' + author,
+            'url': f'https://x.com/{author}/status/{post_id}', 'media': media}
 
 
 def api_value(data, path):

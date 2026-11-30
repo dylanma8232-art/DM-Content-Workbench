@@ -44,6 +44,10 @@
 #taskNotice { margin: 12px 0; overflow-wrap: anywhere; }
 #taskList .sourceItem { overflow-wrap: anywhere; }
 #taskList .formActions { flex-wrap: wrap; }
+.taskDiscovery { margin-top: 12px; }
+.taskDiscovery summary { cursor: pointer; }
+.taskCandidate { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.taskCandidate button { justify-self: start; }
 .collectionImage { margin: 20px 0; }
 .collectionImage img { display: block; max-width: 100%; max-height: 560px; width: auto; height: auto; object-fit: contain; }
 .collectionImage figcaption { margin-top: 8px; color: var(--t2); font-size: .875rem; }

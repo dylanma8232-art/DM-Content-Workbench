@@ -186,12 +186,12 @@
     });
   }
 
-  function canAssist(target) {
-    return target.status === 'pending' && ['bilibili', 'xiaohongshu'].includes(target.platform);
+  function canAssist(page, target) {
+    return target.status === 'pending' && page.platforms.some(p => p.id === target.platform && p.assisted_fill);
   }
 
   function openAssisted(page, post, target) {
-    if (!current(page) || !canAssist(target) || document.documentElement.dataset.dmPublishExtension !== '1') return;
+    if (!current(page) || !canAssist(page, target) || document.documentElement.dataset.dmPublishExtension !== '1') return;
     const ids = {project: Number(page.project), post: Number(post.id), target: Number(target.id)};
     if (!Object.values(ids).every(id => Number.isSafeInteger(id) && id > 0)) return;
     rememberTarget(page, target);
@@ -256,11 +256,15 @@
     const heading = element('div', '', 'ph');
     heading.append(element('strong', (platform?.name || target.platform) + ' · ' + target.account), element('small', status));
     row.append(heading);
+    if (post.brief?.hypothesis) row.append(element('p','待验证：' + post.brief.hypothesis));
+    if (post.brief?.main_metric) row.append(element('p','主要观察指标：' + post.brief.main_metric));
     if (target.status === 'published') {
       if (httpsUrl(target.url)) row.append(external('查看作品', httpsUrl(target.url)));
       const panel = element('details');
       panel.append(element('summary','作品复盘'));
       const records = target.metrics || [];
+      if (target.due_windows?.length) row.append(element('p','待复盘：' + target.due_windows.map(h => h===24?'24 小时':'7 天').join('、') + '窗口尚无采样'));
+      if (target.comparison) panel.append(element('p',target.comparison.works ? '同账号、同平台，相近发布时长（±20%）的历史作品 ' + target.comparison.works + ' 篇，平均阅读／播放 ' + target.comparison.views + '、互动 ' + target.comparison.engagements : '同账号相近发布时长暂无历史样本'));
       if (!records.length) panel.append(element('p','暂无作品数据，可按平台后台的作品明细回填。'));
       for (const record of records.slice().reverse()) {
         panel.append(element('p',new Date(record.sampled).toLocaleString() + ' · 阅读／播放 ' + record.views + ' · 互动 ' + record.engagements + ' · ' + record.source));
@@ -282,16 +286,28 @@
         try {await api(page.base+'/targets/'+target.id+'/metrics','PUT',values);if(current(page))await refresh(page);}
         catch(error){if(current(page))notify(error.message);} finally {save.disabled=false;}
       };
-      panel.append(form);row.append(panel);
+      const review = element('form');
+      const decision = element('select');
+      for (const value of ['样本不足','继续做','换角度','暂缓']) decision.add(new Option(value,value));
+      decision.value = target.review?.decision || '样本不足';
+      const note = element('textarea');note.required=true;note.maxLength=1000;note.value=target.review?.note || '';
+      const submit = element('button','保存复盘结论');submit.type='submit';
+      review.append(labelled('下一步',decision),labelled('判断依据和影响因素',note),submit);
+      review.onsubmit=async event=>{
+        event.preventDefault();if(!current(page)||submit.disabled)return;submit.disabled=true;
+        try {await api(page.base+'/targets/'+target.id+'/review','PUT',{decision:decision.value,note:note.value});if(current(page))await refresh(page);}
+        catch(error){if(current(page))notify(error.message);}finally{submit.disabled=false;}
+      };
+      panel.append(form,review);row.append(panel);
       return row;
     }
     const controls = element('fieldset');
     row.append(controls);
-    async function update(status, url) {
+    async function update(status, url, published_at) {
       if (!current(page) || controls.disabled) return;
       controls.disabled = true;
       try {
-        await api(page.base + '/targets/' + encodeURIComponent(target.id), 'POST', {status, url});
+        await api(page.base + '/targets/' + encodeURIComponent(target.id), 'POST', {status, url,published_at});
         if (current(page)) await refresh(page);
       } catch (error) {
         if (current(page)) notify(error.message);
@@ -308,7 +324,7 @@
       link.onclick = () => rememberTarget(page, target);
       controls.append(link);
     }
-    if (canAssist(target)) controls.append(assistantControls(page, post, target));
+    if (canAssist(page, target)) controls.append(assistantControls(page, post, target));
     const confirmation = element('form');
     const input = element('input');
     input.type = 'url';
@@ -318,10 +334,13 @@
     const actions = element('div', '', 'formActions');
     actions.append(element('button', '确认已发布', 'primary'), button('标记失败', () => update('failed')));
     confirmation.append(labelled('作品链接', input), actions);
+    const timestamp = element('input');timestamp.type='datetime-local';
+    const now = new Date();timestamp.value=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    confirmation.insertBefore(labelled('实际发布时间',timestamp),actions);
     confirmation.onsubmit = event => {
       event.preventDefault();
       const url = httpsUrl(input.value.trim());
-      if (url) return update('published', url);
+      if (url) return update('published', url, timestamp.value ? new Date(timestamp.value).toISOString() : undefined);
       input.setCustomValidity('请输入有效的 HTTPS 作品链接。');
       input.reportValidity();
     };
@@ -354,7 +373,7 @@
     }
     text.append(actions);
     entry.append(text);
-    const eligible = post.targets.filter(canAssist);
+    const eligible = post.targets.filter(target => canAssist(page, target));
     if (eligible.length >= 2) entry.append(batchControls(page, post, eligible));
     entry.append(...Array.from(post.targets).sort((a, b) => Number(a.status === 'published') - Number(b.status === 'published')).map(target => targetRow(page, post, target)));
     return entry;
@@ -410,9 +429,9 @@
         api('/api/projects/' + page.project + '/account-daily?day=' + byId('accountDate').value).catch(() => ({accounts: []}))
       ]);
       if (!current(page) || revision !== page.revision) return;
-      const portals = new Map(result.platforms.map(platform => [platform.id, platform.url]));
+      const portals = new Map(result.platforms.map(platform => [platform.id, platform]));
       page.platforms = DMPlatforms.filter(platform => portals.has(platform.id)).map(platform => ({
-        id: platform.id, name: platform.label, url: portals.get(platform.id)
+        ...portals.get(platform.id), name: platform.label
       }));
       page.accountRows = [...report.accounts, ...(result.accounts || [])];
       if (!accounts.children.length) {

@@ -30,3 +30,6 @@
 #envMatrix .envCard p:empty {
   display: none;
 }
+#stageBots pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#savedRuleSummary section { padding-block: .8rem; }
+#savedRuleSummary .summaryTask { display: block; overflow-wrap: anywhere; }

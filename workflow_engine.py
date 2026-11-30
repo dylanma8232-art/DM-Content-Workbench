@@ -80,6 +80,7 @@ def clean(materials, config):
     if not isinstance(decisions, dict) or any(v not in ('keep', 'exclude') for v in decisions.values()):
         raise HTTPException(422, '人工决定须为编号到 keep 或 exclude 的映射')
     excludes = _terms(config.get('exclude_terms', ''))
+    title_excludes = _terms(config.get('exclude_title_terms', ''))
     exact, features, postings, results = {}, {}, defaultdict(set), []
     for item in materials:
         body = item.get('body', '')
@@ -93,6 +94,9 @@ def clean(materials, config):
         identity = (body, raw.get('analysis_fingerprint')) if visual else body
         row = {'id': item['id'], 'body': body, 'reason': '保留'}
         excluded = next((t for t in excludes if t.casefold() in body.casefold()), None)
+        title = str(item.get('title') or '').casefold()
+        excluded_title = next((term for term in title_excludes if term.casefold() in title), None)
+        source = item.get('url') or item.get('link') or raw.get('url') or raw.get('link') or raw.get('链接')
         grams = _shingles(body) if mode == 'similar' and not visual else set()
         same = exact.get(identity) if mode != 'off' else None
         if same is None and mode == 'similar' and not visual:
@@ -111,6 +115,10 @@ def clean(materials, config):
             row['reason'] = '低于最短正文长度'
         elif excluded:
             row.update(reason=f'命中排除词：{excluded}', excluded_term=excluded)
+        elif excluded_title:
+            row.update(reason=f'标题命中排除词：{excluded_title}', excluded_term=excluded_title)
+        elif config.get('require_source_url') and not re.match(r'^https?://[^/\s]+', str(source or '').strip(), re.I):
+            row['reason'] = '缺少来源链接'
         elif same is not None:
             row.update(reason='正文相似' if mode == 'similar' else '正文重复', same_as=same)
         decision = decisions.get(item['id'], decisions.get(str(item['id'])))
@@ -390,6 +398,13 @@ def draft(topic, evidence, audience, style, config, generate=None):
                     '\n仅依据提供材料，保留素材编号和引用；AI 解析不是作者原话。'
                     '区分材料表述与已核实事实，不补造数据、经历或结论；不足处明确说明。'
                     f'\n提纲：{config.get("outline", "")}\n补充要求：{config.get("writing_requirements", "")}')
+    strategy = topic.get('strategy') if isinstance(topic, dict) else None
+    editorial_note = ''
+    if isinstance(strategy, dict) and strategy.get('angle'):
+        editorial_note = f"{strategy.get('profile', '')} · {strategy['angle']}"
+        if strategy.get('gap'):
+            editorial_note += f"。待核对：{strategy['gap']}"
+        requirements += ' 编辑选定角度及待核问题（不得作为事实引用）：' + editorial_note
     if config.get('engine', 'local') == 'model':
         if generate is None:
             raise HTTPException(422, '请先配置生成服务；当前进度已保留')
@@ -409,11 +424,21 @@ def draft(topic, evidence, audience, style, config, generate=None):
     units = list(re.finditer(r'[\u3400-\u9fff]|[^\s\u3400-\u9fff]+', evidence))
     allowance = max(50, target - 200)
     if len(units) > allowance:
-        evidence = evidence[:units[allowance - 1].end()] + '\n（按目标篇幅节选；其余证据请在扩写时查阅。）'
+        blocks = re.split(r'\n\n(?=素材 \d+：)', evidence)
+        per_source = max(1, allowance // len(blocks))
+        excerpts = []
+        for block in blocks:
+            label, separator, body = block.partition('：') if re.match(r'^素材 \d+：', block) else ('', '', block)
+            words = list(re.finditer(r'[\u3400-\u9fff]|[^\s\u3400-\u9fff]+', body))
+            excerpt = body if len(words) <= per_source else body[:words[per_source - 1].end()] + '…'
+            excerpts.append(label + separator + excerpt)
+        evidence = '\n\n'.join(excerpts) + '\n（按目标篇幅节选；其余证据请在扩写时查阅。）'
     sections = [f'# {title}', f'面向：{audience or "一般读者"}｜形式：{style}',
                 f'写作目标：约 {target} 字/词；以下为证据整理初稿，实际长度取决于材料，不保证字数。']
     if config.get('outline'):
         sections += ['## 写作提纲', str(config['outline'])[:6000]]
+    if editorial_note:
+        sections += ['## 选题角度与待核问题', editorial_note]
     if config.get('writing_requirements'):
         sections += ['## 编辑要求', str(config['writing_requirements'])[:6000]]
     sections += ['## 材料中的表述', evidence,

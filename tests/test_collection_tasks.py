@@ -49,6 +49,122 @@ class PluginCollectionFixture(WorkbenchFixture):
 
 
 class CollectionTaskTests(PluginCollectionFixture):
+    def test_comment_limits_migrate_and_keep_old_client_updates(self):
+        task = self.task()
+        self.assertEqual(20,task['comment_limit'])
+        path = f"{self.base}/{task['id']}"
+        with app.database() as conn:
+            conn.execute('ALTER TABLE collection_tasks DROP COLUMN comment_limit')
+            app.collection_tasks.initialize(conn)
+        self.assertEqual(20,self.client.get(path).json()['comment_limit'])
+        settings = {'limit':4,'minutes':0}
+        for value in (-1,21,True,2.5):
+            self.assertEqual(422,self.client.put(path,json={**settings,'comment_limit':value}).status_code)
+        for value in (20,3,0):
+            self.assertEqual(value,self.client.put(path,json={**settings,'comment_limit':value}).json()['comment_limit'])
+            self.assertEqual(value,self.client.put(path,json=settings).json()['comment_limit'])
+
+    def test_comment_feedback_for_each_work_and_disabled_collection(self):
+        def item(index, comments, status):
+            return dict(external_id=f'av{index}',title=f'作品{index}',url=f'https://www.bilibili.com/video/av{index}',
+                        body='正文',author='作者',comment_read_status=status,reader_comments=[{'quote':text} for text in comments])
+        path = self.base+'/'+str(self.task(comment_limit=2)['id'])
+        items = [item(1,['甲','甲','乙','丙'],'read'),item(2,[],'time_limit'),item(3,['丁'],'read')]
+        receipt = self.collect(path,items)
+        feedback = receipt['comment_feedback']
+        self.assertEqual([2,0,1],[row['count'] for row in feedback])
+        self.assertEqual(['','详情读取超时','当前页面可读取的去重评论不足上限'],[row['reason'] for row in feedback])
+        detail_path = f"/api/projects/1/collection-materials/{receipt['run_id']}/1"
+        self.assertEqual({'count':2,'limit':2,'reason':''},self.client.get(detail_path).json()['comments'])
+        self.client.put(path,json={'limit':5,'minutes':0,'comment_limit':0}).raise_for_status()
+        receipt = self.collect(path,items)
+        self.assertTrue(all(row['limit']==row['count']==0 and '关闭' in row['reason'] for row in receipt['comment_feedback']))
+        self.assertEqual(0,receipt['reader_signals_added'])
+        self.assertEqual(2,self.client.get(detail_path).json()['comments']['limit'])
+
+    def test_platform_batch_hands_off_to_different_cloud_workers(self):
+        import json
+        bots = '/api/projects/1/bots'
+        for stage in ('cleaning', 'analysis'):
+            self.client.put(bots+'/admin/'+stage, json=dict(name=stage, enabled=True, worker_token=stage)).raise_for_status()
+            self.client.put(bots+'/admin/bindings/'+stage, json=dict(bot_id=stage, instruction='按项目规则处理')).raise_for_status()
+        path = self.base + '/' + str(self.task()['id'])
+        entry = dict(external_id='av1', title='作品', author='账号甲', body='新手怎样选工具', url='https://www.bilibili.com/video/av1')
+        batch = self.collect(path, [entry])['run_id']
+        headers = {'Authorization':'Bearer cleaning'}
+        job = self.client.post(bots+'/pull', headers=headers).json()
+        self.assertEqual((batch, 'cleaning'), (job['run_id'], job['stage_id']))
+        output = {'cleaned':[dict(id=1, body=entry['body'], reason='保留')]}
+        self.client.post(bots+'/jobs/'+job['job_id']+'/finish', headers=headers, json=dict(
+            lease_id=job['lease_id'], status='succeeded', result={'content':json.dumps(output)})).raise_for_status()
+        next_job = self.client.post(bots+'/pull', headers={'Authorization':'Bearer analysis'}).json()
+        self.assertEqual((batch, 'analysis'), (next_job['run_id'], next_job['stage_id']))
+        self.collect(path, [entry])
+        self.assertEqual(2, len(self.client.get(bots+'/jobs').json()['jobs']))
+
+    def test_signal_lane_migrates_existing_tasks_once(self):
+        topic = self.task()
+        account = self.task(mode='account', query='123')
+        with app.database() as conn:
+            conn.execute('ALTER TABLE collection_tasks DROP COLUMN signal_lane')
+            app.collection_tasks.initialize(conn)
+            lanes = dict(conn.execute('SELECT id,signal_lane FROM collection_tasks'))
+            self.assertEqual(lanes[topic['id']], 'trend')
+            self.assertEqual(lanes[account['id']], 'peer')
+            conn.execute("UPDATE collection_tasks SET signal_lane='scene' WHERE id=?", (account['id'],))
+            app.collection_tasks.initialize(conn)
+        self.assertEqual(self.client.get(f"{self.base}/{account['id']}").json()['signal_lane'], 'scene')
+
+    def test_signal_lane_settings_and_reader_comment_ingestion(self):
+        self.assertEqual(self.task()['signal_lane'], 'trend')
+        self.assertEqual(self.task(mode='account', query='123')['signal_lane'], 'peer')
+        task = self.task(signal_lane='scene')
+        path = f"{self.base}/{task['id']}"
+        settings = {'limit': 4, 'minutes': 0}
+        self.assertEqual(self.client.put(path, json=settings).json()['signal_lane'], 'scene')
+        item = dict(external_id='av1', title='原作', body='正文', author='作者', url='https://www.bilibili.com/video/av1')
+        for lane in ('scene', 'own'):
+            response = self.client.put(path, json=settings | {'signal_lane': lane})
+            self.assertEqual(response.json()['signal_lane'], lane)
+            comment = {'quote': '怎么修改字幕？', 'reader': lane}
+            self.collect(path, [dict(item, reader_comments=[comment])])
+        with app.database() as conn:
+            self.assertEqual(dict(conn.execute('SELECT reader,lane FROM reader_signals WHERE project=1')),
+                             {'scene': 'scene', 'own': 'own'})
+        self.assertEqual(self.client.put(path, json=settings | {'signal_lane': None}).json()['signal_lane'], 'trend')
+        self.assertEqual(self.client.put(path, json=settings | {'signal_lane': 'other'}).status_code, 422)
+        self.assertEqual(self.client.post(self.base, json=dict(platform='x', mode='topic', query='AI', limit=5,
+                                                               signal_lane='other')).status_code, 422)
+
+    def test_topic_author_discovery_counts_distinct_saved_works(self):
+        topic = self.task()
+        path = f"{self.base}/{topic['id']}"
+        first = dict(external_id='av1', title='作品一', body='正文', author='12345',
+                     url='https://www.bilibili.com/video/av1')
+        second = dict(first, external_id='av2', url='https://www.bilibili.com/video/av2')
+        anonymous = dict(first, author='', external_id='av3', url='https://www.bilibili.com/video/av3')
+        self.collect(path, [first, second, anonymous])
+        self.collect(path, [dict(first, title='作品一（更新）')])
+        response = self.client.get(path + '/authors').json()
+        self.assertEqual(response, {'total': 1, 'authors': [dict(author='12345', count=2, query='',
+                         title='作品一（更新）', url=first['url'], task_id=None)]})
+        other = self.task(query='另一话题')
+        self.assertEqual(self.client.get(f"{self.base}/{other['id']}/authors").json()['authors'], [])
+        project = self.client.post('/api/projects', json={'name': '另一个项目'}).json()['id']
+        self.assertEqual(self.client.get(f"/api/projects/{project}/collection-tasks/{topic['id']}/authors").status_code, 404)
+
+    def test_author_handle_from_work_and_existing_account_task(self):
+        topic = self.task(platform='x')
+        path = f"{self.base}/{topic['id']}"
+        work = dict(external_id='123', title='原作', body='正文', author='显示名', url='https://x.com/SomeOne/status/123')
+        self.collect(path, [work])
+        candidate = self.client.get(path + '/authors').json()['authors'][0]
+        self.assertEqual(candidate['query'], 'SomeOne')
+        self.assertIsNone(candidate['task_id'])
+        account = self.task(platform='x', mode='account', query=candidate['query'].lower())
+        self.assertEqual(self.client.get(path + '/authors').json()['authors'][0]['task_id'], account['id'])
+        self.assertEqual(self.client.get(f"{self.base}/{account['id']}/authors").status_code, 422)
+
     def test_six_fixed_platforms_and_project_isolation(self):
         platforms = self.client.get(self.base).json()['platforms']
         self.assertEqual({p['id'] for p in platforms}, {'instagram','tiktok','douyin','xiaohongshu','bilibili','x'})
@@ -67,6 +183,8 @@ class CollectionTaskTests(PluginCollectionFixture):
         first = self.client.post(path + '/results', json=payload).json()
         with patch('content_pipeline.process') as process:
             self.assertEqual(self.client.post(path + '/results', json=payload).json(), first)
+            changed = dict(payload, items=[dict(item, body='修改后的正文')])
+            self.assertEqual(self.client.post(path + '/results', json=changed).status_code, 409)
             process.assert_not_called()
         second = self.collect(path, [item])
         self.assertEqual(self.client.post(path + '/results', json=payload).status_code, 409)

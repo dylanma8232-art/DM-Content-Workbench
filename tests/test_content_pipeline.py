@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -45,9 +48,86 @@ class PipelineTests(unittest.TestCase):
 
 
 class PipelinePersistenceTests(PluginCollectionFixture):
+    def test_restart_after_process_kill_resumes_first_collection(self):
+        path = f'{self.base}/{self.task()["id"]}'
+        payload = {'attempt_token': self.start_attempt(path), 'items': [
+            dict(self.item, external_id=key, url='https://www.bilibili.com/video/'+key,
+                 media_kind='text', content_level='detail_text') for key in ('av1','av2')]}
+        worker = '''
+import json, sys, time
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+import app, content_pipeline
+path, payload = json.loads(sys.argv[1])
+process = content_pipeline.process
+def pause(platform, rows, topic, **options):
+    process(platform, rows[:1], topic, **options)
+    time.sleep(60)
+    raise RuntimeError('test worker expired')
+with TestClient(app.app) as client, patch('content_pipeline.process', side_effect=pause), patch('content_media.enrich_media', side_effect=lambda p,i,d,**kw:i), patch('content_understanding.analyze', return_value={'analysis_status':'ready'}):
+    client.post(path+'/results', json=payload).raise_for_status()
+'''
+        with subprocess.Popen([sys.executable, '-c', worker, json.dumps([path, payload])]) as child:
+            try:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and child.poll() is None:
+                    with app.database() as conn:
+                        if conn.execute('SELECT count(*) FROM collection_retry_checkpoint').fetchone()[0]:
+                            break
+                    time.sleep(.05)
+                else:
+                    self.fail('worker did not checkpoint its first item')
+                with app.database() as conn:
+                    app.initialize(conn)
+                self.assertEqual(self.client.get(path).json()['status'], 'reading')
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+        with app.database() as conn:
+            app.initialize(conn)
+        self.assertEqual(self.client.get(path).json()['status'], 'browser')
+        with patch('content_understanding.analyze', return_value={'analysis_status':'ready'}) as analyze:
+            self.client.post(path+'/results', json=payload).raise_for_status()
+            self.assertEqual([call.args[0]['external_id'] for call in analyze.call_args_list], ['av2'])
+
     item = dict(external_id='BV1xx411c7mD', title='科普视频', body='这是一段较完整的原始讲话内容。包含案例和结论，可以用来清洗并进行选题分析。',
                 author='作者', url='https://www.bilibili.com/video/BV1xx411c7mD',
                 content_level='subtitle', media_kind='video', segments=[dict(start=0,end=5,text='原始讲话')])
+
+    def test_retry_resumes_completed_material_after_interruption(self):
+        path = f'{self.base}/{self.task()["id"]}'
+        items = [dict(self.item, external_id=key, url='https://www.bilibili.com/video/'+key,
+                      media_kind='text', content_level='detail_text') for key in ('av1','av2','av3')]
+        self.collect(path, items)
+        ready = {'analysis_status':'ready','analysis_fingerprint':'test-ready'}
+        process = content_pipeline.process
+        def fail_after_first(platform, rows, topic, **kwargs):
+            process(platform, rows[:1], topic, **kwargs)
+            raise RuntimeError('interrupted')
+        with patch('content_understanding.analyze', return_value=ready), patch('content_pipeline.process', side_effect=fail_after_first):
+            self.assertEqual(self.client.post(path+'/reprocess').status_code, 502)
+        with patch('content_understanding.analyze', return_value=ready) as analyze:
+            result = self.client.post(path+'/reprocess')
+            result.raise_for_status()
+            self.assertEqual([call.args[0]['external_id'] for call in analyze.call_args_list], ['av2','av3'])
+            self.assertEqual(result.json()['processing_counts']['complete'],3)
+            self.client.post(path+'/reprocess').raise_for_status()
+            self.assertEqual(analyze.call_count,2)
+
+    def test_first_collection_resumes_without_repeating_completed_item(self):
+        path = f'{self.base}/{self.task()["id"]}'
+        items = [dict(self.item, external_id=key, url='https://www.bilibili.com/video/'+key,
+                      media_kind='text', content_level='detail_text') for key in ('av1','av2')]
+        payload = {'attempt_token': self.start_attempt(path), 'items': items}
+        process = content_pipeline.process
+        def interrupt(platform, rows, topic, **kwargs):
+            process(platform, rows[:1], topic, **kwargs)
+            raise RuntimeError('interrupted')
+        with patch('content_understanding.analyze', return_value={'analysis_status':'ready'}) as analyze:
+            with patch('content_pipeline.process', side_effect=interrupt):
+                self.assertEqual(self.client.post(path+'/results', json=payload).status_code,502)
+            self.client.post(path+'/results', json=payload).raise_for_status()
+            self.assertEqual([call.args[0]['external_id'] for call in analyze.call_args_list], ['av1','av2'])
 
     def test_retry_one_material_keeps_frames_and_batch(self):
         task = self.task()

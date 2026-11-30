@@ -429,3 +429,15 @@
     margin-bottom: 12px;
   }
 }
+#readerSignalForm, .readerDaily article {
+  display: grid;
+  gap: .6rem;
+  margin-block: .8rem;
+}
+.readerDaily article {
+  border-bottom: 1px solid var(--line, currentColor);
+  padding-block: .5rem 1rem;
+  overflow-wrap: anywhere;
+}
+.readerDaily article button, #readerSignalForm button { justify-self: start; }
+.readerDaily li { margin-block: .4rem; overflow-wrap: anywhere; }

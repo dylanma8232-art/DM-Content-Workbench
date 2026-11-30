@@ -285,45 +285,7 @@
     lights.append(btn);
   }
 
-  // 4. Collection Live Data-Flow Pipeline Bar (UX-04)
-  function decorateTaskPipelines() {
-    const list = byId('taskList');
-    if (!list) return;
-    for (const row of list.querySelectorAll('article.sourceItem')) {
-      if (row.querySelector('.dmCollectFlowBar')) continue;
-      const statusEl = row.querySelector('.sourceStatus');
-      if (!statusEl) continue;
-      const text = statusEl.textContent || '';
-      const isReading = text.includes('正在提取与解析');
-      const isBrowser = text.includes('需要平台登录或浏览器继续');
-      const isDone = text.includes('本轮已完成');
-      const isFailed = text.includes('采集失败');
 
-      const bar = document.createElement('div');
-      bar.className = 'dmCollectFlowBar';
-      bar.setAttribute('aria-hidden', 'true');
-      if (isReading) bar.dataset.active = 'true';
-
-      const steps = [
-        ['1. 列表探针', isDone ? 'done' : isReading ? 'active' : isBrowser ? 'warn' : ''],
-        ['2. 详情与展开', isDone ? 'done' : isBrowser ? 'warn' : isReading ? 'active' : ''],
-        ['3. 字幕 / 语音转写', isDone ? 'done' : isReading ? 'active' : ''],
-        ['4. 画面 OCR 与入库', isDone ? 'done' : isFailed ? 'warn' : '']
-      ];
-      steps.forEach(([label, state], idx) => {
-        if (idx > 0) {
-          const wire = document.createElement('span');
-          wire.className = 'cfWire';
-          bar.append(wire);
-        }
-        const node = document.createElement('span');
-        node.className = 'cfNode' + (state ? ' ' + state : '');
-        node.textContent = label;
-        bar.append(node);
-      });
-      statusEl.insertAdjacentElement('afterend', bar);
-    }
-  }
 
   // 5. Floating Basket Dock Sync & Escape Key Dismissal for Inline Modals (UX-07, UX-09)
   function syncBasketDock() {
@@ -353,12 +315,7 @@
   mountThemeToggle();
   mountFlowStrip();
   syncFlowStrip();
-  decorateTaskPipelines();
 
-  const taskList = byId('taskList');
-  if (taskList) {
-    new MutationObserver(() => decorateTaskPipelines()).observe(taskList, { childList: true });
-  }
   const libRoot = byId('library');
   if (libRoot) {
     new MutationObserver(() => syncBasketDock()).observe(libRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });

@@ -4,6 +4,8 @@
 
 **Collect materials, find quote-backed topics, review draft versions, fill publishing forms, and track daily account stats — all in one local web workspace**
 
+Version 2.1 adds per-work comment sampling (0–20), comparisons of 2–20 peer accounts by collection date, and a daily shortlist backed by the full candidate pool. Assign separate assistants to cleaning, analysis and topic selection in project settings. Start the bundled worker on the workbench computer to connect a cloud model. [Worker setup](documents/阶段助手接入.md) · [Release notes](CHANGELOG.md)
+
 <p>
   <a href="README.md"><img alt="简体中文" src="https://img.shields.io/badge/语言-简体中文-2b2927?style=flat-square"></a>
   <a href="README_EN.md"><img alt="English" src="https://img.shields.io/badge/Language-English-c8521b?style=flat-square"></a>
@@ -47,7 +49,7 @@ When creating content or running multiple social media accounts, three daily hea
     </td>
     <td width="50%" align="center" valign="top">
       <img src="assets/draft-review.png" alt="Versioned draft review and publishing" width="100%">
-      <br><sub><b>Versioned review & one-click form filling</b>: approve specific draft versions, archive to Notion/Feishu, or auto-fill creator studio draft forms via the companion browser extension</sub>
+      <br><sub><b>Versioned review & one-click form filling</b>: approve specific draft versions, archive to Notion/Feishu, or auto-fill Xiaohongshu and Bilibili draft forms via the companion browser extension</sub>
     </td>
   </tr>
 </table>
@@ -66,6 +68,8 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python tools/start_local_workbench.py
 ```
+
+On Windows, create the environment with `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` in the next two commands.
 
 Open `http://127.0.0.1:8765` in your browser (or double-click `启动工作台.command` on macOS). For Docker self-hosting, run `docker compose up --build -d --wait`.
 

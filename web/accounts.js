@@ -184,7 +184,9 @@ async function refreshDouyin(id, action = 'status') {
     if (!waiting) douyinConfirmUntil.delete(id);
     const account = state.account || state.platform_uid;
     const connection = state.connected ? '已连接抖音账号' + (account ? '「' + account + '」' : '') + '。' : waiting ? '请在助手确认页登录抖音并确认账号，完成后回到此页。' : state.boundProject ? '到绑定项目管理此连接。' : '点击连接，在助手确认页登录抖音并确认账号。';
-    const text = [connection, state.enabled ? '每日回填已开启，按北京时间中午回填前一天的日报。' : '每日回填已关闭。', state.day && '日报日期：' + state.day + '。', state.message].filter(Boolean).join(' ');
+    const identity = state.connected && state.platform_uid && '抖音号：' + state.platform_uid + '。';
+    const latest = state.connected && (state.day ? '最近成功回填的日报日期：' + state.day + '。' : '尚无成功回填记录。');
+    const text = [connection, identity, state.enabled ? '每日回填已开启，按北京时间中午回填前一天的日报。' : '每日回填已关闭。', latest, state.message].filter(Boolean).join(' ');
     showDouyinControls({installed, state, message: text});
     byId('douyinDaily').onclick = () => refreshDouyin(projectId, state.enabled ? 'disable' : 'enable');
     byId('douyinSync').disabled = reading;
@@ -285,7 +287,7 @@ function openPlatformSetup(mode = 'register', row = null) {
   byId('reportUpload').hidden = !csv;
   form.elements.file.required = csv;
   byId('accountSetupTitle').textContent = row ? '编辑运营账号' : csv ? '导入账号日报 CSV' : '添加运营账号';
-  byId('accountSetupHint').textContent = row ? '修改后历史日报随账号迁移。同步旧名时按已知别名匹配，身份冲突时需要核对。' : csv ? '选择平台和账号，预览每行差异后确认导入。' : '选择你运营的平台，填写用于区分账号的名称。';
+  byId('accountSetupHint').textContent = row ? '改名后，以前的日报仍归这个账号。导入含旧名字的日报时会自动匹配；如果可能对应多个账号，会请你核对。' : csv ? '选好平台和账号，核对哪些数据会改变，再确认导入。' : '选择平台，再填一个你能认出来的账号名称。';
   byId('platformSave').textContent = csv ? '预览日报' : '保存账号';
   syncPlatformPicker(form);
   if (row) {

@@ -2,28 +2,31 @@
 (() => {
   'use strict';
 
-  const scope = '当前项目后续新导入与采集批次；已有批次需重算保留旧版本';
+  const scope = '新采集或导入的素材会使用这些规则。旧素材要重新处理，请打开原批次，点「按当前项目规则重算」。';
   const sections = [
     {id: 'cleaningConfig', title: '清洗规则', fields: [
       ['min_length', '最短正文保留长度（字）', 'number', 1, 1, 10000, '例如：30，少于 30 字的正文会被排除。'],
       ['dedup_mode', '正文去重方式', 'select', 'exact', [['exact', '完全相同才去重'], ['similar', '相似正文去重'], ['off', '不去重']], null, '例如：转载内容较多时选择「相似正文去重」。'],
-      ['dedup_threshold', '相似度阈值', 'number', 0.85, 0.7, 0.99, '仅相似正文去重使用。例如：0.90 表示达到 90% 相似度才去重。', 0.01],
+      ['dedup_threshold', '多像才算重复', 'number', 0.85, 0.7, 0.99, '填 0.90，表示正文至少九成相似才算重复。', 0.01],
       ['exclude_terms', '排除词（选填）', 'text', '', 2000, null, '多个词用逗号或换行分隔。例如：广告, 招聘；正文命中任一词会被排除。'],
-      ['remove_links', '移除正文中的链接', 'checkbox', false, null, null, '例如：去掉正文中的 https://example.com，再判断长度和重复。原始素材仍保留。']
+      ['remove_links', '移除正文中的链接', 'checkbox', false, null, null, '仅移除正文中的网址，保留原始素材。'],
+      ['exclude_title_terms', '标题排除词（选填）', 'text', '', 2000, null, '例如：官方公告, 版本更新。只匹配标题中的文字。'],
+      ['require_source_url', '剔除缺少来源链接的批次素材', 'checkbox', false, null, null, '适合外部帖子。单独记录的读者原话仍可用文字注明出处。']
     ]},
     {id: 'analysisConfig', title: '分析规则', fields: [
       ['analysis_engine', '分析方式', 'select', 'evidence', [['evidence', '整理原句证据'], ['model', '使用 AI 分析']], null, '整理原句证据无需模型服务；AI 分析需要先配置内容理解服务。'],
       ['evidence_count', '每条素材最多提取几条证据', 'number', 3, 1, 5, '例如：3，每条素材最多保留三条可追溯表述。'],
-      ['analysis_max_tokens', 'AI 分析输出长度上限', 'number', 2000, 256, 8000, '例如：2000，限制 AI 汇总研究结果时的输出文本单位数；与生产稿件的生成上限分别设置。'],
-      ['focus', '原句提取优先关键词（选填）', 'text', '', 200, null, '例如：交付周期、成本、用户体验；留空按素材内容提取。']
+      ['analysis_max_tokens', 'AI 分析报告最长能写多少', 'number', 2000, 256, 8000, '单位是 token，和中文字数不同。拿不准可以保留默认值 2000。'],
+      ['focus', '优先关注哪些词（选填）', 'text', '', 200, null, '例如填「成本」。分析时会优先摘出提到成本的句子。']
     ]},
     {id: 'topicConfig', title: '选题规则', fields: [
-      ['topics', '跨素材聚类主题词（选填）', 'text', '', 500, null, '多个词用逗号分隔。例如：周末, 排班, 会员留存, AI 工作流。'],
-      ['topic_limit', '最多推荐几个选题', 'number', 10, 1, 20, '例如：10，按推荐顺序保留最多十个候选。'],
-      ['min_topic_sources', '选题最少来源组数', 'number', 1, 1, 10, '例如：2，要求至少两个可识别来源组；来源组数不代表已核实相互独立。']
+      ['topics', '按哪些主题合并素材（选填）', 'text', '', 500, null, '例如填「剪辑, 求职」。多份素材提到剪辑时，它们可以合成一个候选题。'],
+      ['topic_limit', '每批最多推荐几个选题', 'number', 10, 1, 20, '默认最多出 10 个。可用素材少时，题目也会少。'],
+      ['daily_topic_limit', '优先展示几个选题', 'number', 3, 1, 3, '默认先看前 3 个。点「查看全部候选」，其他题也能选。'],
+      ['min_topic_sources', '每个批次选题至少要有几个来源', 'number', 1, 1, 10, '填 2，至少需要两组来源。同作者或同网站会合并计算，是否互相转载还需看原文。']
     ]},
     {id: 'writingConfig', title: '生产规则', fields: [
-      ['audience', '默认目标读者受众', 'text', '', 200, null, '例如：一线产品经理与内容运营团队。'],
+      ['audience', '主要写给谁', 'text', '', 200, null, '例如：第一次用 AI 剪视频的人。'],
       ['style', '默认成稿文体', 'text', '文章', 100, null, '例如：公众号深度长文、行业洞察周报。'],
       ['target_words', '目标成稿字数', 'number', 1200, 100, 10000, '例如：1200；字数是写作目标，材料不足时需要补充证据。'],
       ['writing_requirements', '补充写作要求（选填）', 'textarea', '', 4000, null, '例如：先给结论，再列证据；保留来源编号，不补造数据。'],
@@ -61,8 +64,8 @@
     }
     const threshold = byId('workflowHelp-dedup_threshold');
     if (threshold) threshold.textContent = form.elements.dedup_mode.value === 'similar'
-      ? '例如：0.90 表示达到 90% 相似度才去重；阈值越高，保留的相似内容越多。'
-      : '仅选择「相似正文去重」时使用。例如：0.90 表示达到 90% 相似度才去重。';
+      ? '填 0.90，表示正文至少九成相似才算重复。数字越高，越容易保留两篇相近的文章。'
+      : '只有选了「相似正文去重」才用到这个数。';
   }
 
   function buildForm() {
@@ -107,6 +110,7 @@
         label.htmlFor = control.id;
         label.append(control);
         const description = help(example);
+        if (type === 'number') label.insertBefore(element('small', '（' + minOrOptions + '–' + max + '）'), control);
         description.id = 'workflowHelp-' + name;
         control.setAttribute('aria-describedby', [control.getAttribute('aria-describedby'), description.id].filter(Boolean).join(' '));
         if (name === 'notion_database') {
@@ -168,8 +172,10 @@
     if (!form) return;
     const settings = {...currentProject().settings, ...projectRuleDrafts.get(projectId)};
     // applyDefaults assigns .value; checkboxes also need their actual checked state.
-    const value = settings.remove_links;
-    form.elements.remove_links.checked = value === true || value === 'true' || value === 1;
+    for (const key of ['remove_links', 'require_source_url']) {
+      const value = settings[key];
+      form.elements[key].checked = value === true || value === 'true' || value === 1;
+    }
     const target = form.elements.archive_library_id;
     const selected = settings.archive_library_id == null ? '' : String(settings.archive_library_id);
     if (selected && !Array.from(target.options).some(option => option.value === selected)) {

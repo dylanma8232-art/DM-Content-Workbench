@@ -29,7 +29,7 @@ def exercise(client, folder):
 
     base = '/api/projects/1/collection-tasks'
     task = client.post(base, json=dict(platform='x', mode='account', query='source_author',
-                                       limit=1, collector_label='editor')).raise_for_status().json()
+                                       limit=1, comment_limit=4, collector_label='editor')).raise_for_status().json()
     path = f'{base}/{task["id"]}'
     client.post(path + '/run').raise_for_status()
     with sync_playwright() as playwright:
@@ -56,6 +56,12 @@ def exercise(client, folder):
         with context.expect_page() as opened:
             page.mouse.click(2, 2)
         target = opened.value
+        target.wait_for_url(lambda url: url in (task['url'],'chrome-error://chromewebdata/'),wait_until='commit')
+        if target.url == 'chrome-error://chromewebdata/':
+            tab = worker.evaluate('async () => (await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0].id')
+            stored = worker.evaluate('async id => (await chrome.storage.session.get(String(id)))[id]',tab)
+            assert stored['task']['url'] == task['url'] and stored['task']['comment_limit'] == 4
+            target.goto(task['url'])
         target.wait_for_url(task['url'])
         run = '''async () => {
           const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
@@ -81,6 +87,8 @@ def exercise(client, folder):
         assert result['attempt_token'] == pending['attempt_token']
         assert result['status'] == 'completed' and result['result']['imported'] == 1, result
         assert result['result']['depth_counts']['detail_text'] == 1, result
+        feedback, = result['result']['comment_feedback']
+        assert (feedback['count'],feedback['limit'],feedback['reason']) == (0,4,'X 暂不支持读取评论'), feedback
         context.close()
 
 

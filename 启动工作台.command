@@ -2,9 +2,12 @@
 set -e
 cd "$(dirname "$0")"
 if [ ! -x .venv/bin/python ]; then
-  echo '尚未安装工作台运行环境，请按 README 完成安装。'
-  read -r -p '按回车关闭。' _dm_close
-  exit 1
+  command -v python3.12 >/dev/null || { echo '请先安装 Python 3.12'; exit 1; }
+  python3.12 -m venv .venv
+fi
+if ! cmp -s requirements.txt .venv/installed-requirements.txt; then
+  .venv/bin/python -m pip --version >/dev/null 2>&1 || .venv/bin/python -m ensurepip --upgrade
+  .venv/bin/python -m pip install -r requirements.txt
+  cp requirements.txt .venv/installed-requirements.txt
 fi
 .venv/bin/python tools/start_local_workbench.py
-open 'http://127.0.0.1:8765'

@@ -1,4 +1,4 @@
-import {get, id, projectBase} from './workbench.mjs';
+import {get, id, inWorkbench, projectBase} from './workbench.mjs';
 
 // Each rule identifies a list page and the path segment or parameter naming its owner/search.
 const routes = {
@@ -58,8 +58,9 @@ export function matchesTask(task, value) {
 export function endpoint(job) { return `${projectBase(job)}/collection-tasks/${id(job.source)}`; }
 
 export async function collectionTask(job) {
-  const {id:source, platform, mode, query, limit, url, attempt_token, collector_label} = await (await get(endpoint(job))).json();
-  const task = {id:source, platform, mode, query, limit, url, attempt_token};
+  const {id:source, platform, mode, query, limit, comment_limit=20, url, attempt_token, collector_label} = await (await get(endpoint(job))).json();
+  if (!Number.isSafeInteger(comment_limit) || comment_limit < 0 || comment_limit > 20) throw Error('每件作品的评论上限须为 0–20');
+  const task = {id:source, platform, mode, query, limit, comment_limit, url, attempt_token};
   if (collector_label != null && typeof collector_label !== 'string') throw Error('工作台返回的采集账号无效。');
   if (collector_label?.trim()) task.collector_label = collector_label.trim();
   if (source !== job.source || typeof query !== 'string' || !query.trim() || !Number.isSafeInteger(limit) || limit < 1 || !matchesTask(task,url) || (attempt_token !== undefined && (typeof attempt_token !== 'string' || !attempt_token))) throw Error('工作台返回的采集任务或平台地址无效。');
@@ -75,13 +76,19 @@ export async function collectionTask(job) {
   return task;
 }
 
+async function postResultsFromPage(origin, url, payload) {
+  if (location.origin !== origin || new URL(url).origin !== origin) return null;
+  const response = await fetch(url, {method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  return {ok:response.ok, status:response.status, receipt:response.ok ? await response.json() : null};
+}
+
 export async function upload(job,items,confirmed = false) {
   const payload = {items,attempt_token:job.task.attempt_token};
   if (job.task.collector_label) {
     if (confirmed !== true) throw Error('请先核对并确认当前平台登录账号。');
     payload.collector_confirmed = true;
   }
-  const response = await fetch(`${endpoint(job)}/results`, {method:'POST', credentials:'include', redirect:'error', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  const response = await inWorkbench(job, postResultsFromPage, [`${endpoint(job)}/results`, payload]);
   if (!response.ok) throw Error(`工作台返回 HTTP ${response.status}，请查看采集任务状态。`);
-  return response.json();
+  return response.receipt;
 }

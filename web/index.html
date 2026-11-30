@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="/style.css?v=20261127-ui2">
   <link rel="stylesheet" href="/overview.css?v=20261127-ui5">
   <link rel="stylesheet" href="/workspace.css?v=20261127-ui2">
-  <link rel="stylesheet" href="/library.css?v=20261128-r1">
+  <link rel="stylesheet" href="/library.css?v=20261130-signals">
   <link rel="stylesheet" href="/collection-tasks.css?v=20261127-import2">
   <link rel="stylesheet" href="/publishing.css?v=20261127-ui3">
   <link rel="stylesheet" href="/operator-settings.css?v=20261127-ui4">
@@ -122,6 +122,7 @@
           <p class="fieldHelp">备注仅供自己辨认。实际采集使用浏览器在该平台当前登录的账号。</p>
           <div class="pair">
             <label>每次最多采多少条<input name="limit" type="number" min="1" max="50" step="1" value="10" required></label>
+            <label>每件作品评论上限（0 为关闭）<input name="comment_limit" type="number" min="0" max="20" value="20" required></label>
             <label>多久采一次<select name="minutes"><option value="0">需要时手动采集</option><option value="60">每小时</option><option value="360">每 6 小时</option><option value="1440">每天</option></select></label>
           </div>
           <p class="fieldHelp">定时任务到期后，在「采集管理」点击继续，用扩展确认本轮采集。</p>
@@ -211,7 +212,7 @@
 
       <section id="firstProject" class="workCard" hidden>
         <h2>添加第一份素材</h2>
-        <p>从一份文件、一段文字或一个博主开始。整理素材后，就可以选题、写稿，再审核发布。</p>
+        <p>先导入一份资料，或跟踪一个账号。整理好素材后，到选题库看推荐。</p>
         <div class="formActions">
           <button type="button" id="startWithFile" class="primary">导入文件或粘贴文字</button>
           <button type="button" data-config="collectionTasks" class="secondary">从网上收集素材</button>
@@ -220,7 +221,7 @@
       </section>
 
       <details id="editorialQueue" class="workCard" hidden><summary></summary><div class="rowList"></div></details>
-      <section aria-labelledby="workflowStagesTitle"><h2 id="workflowStagesTitle">批次阶段</h2><div id="pipeline" aria-label="按阶段浏览批次"></div></section>
+      <section aria-labelledby="workflowStagesTitle"><h2 id="workflowStagesTitle">每批素材处理到哪一步</h2><div id="pipeline" aria-label="按阶段浏览批次"></div></section>
       <div class="homeLead flowLead">
         <section class="focusBento"><div class="coverStage" aria-hidden="true"><div class="folio"><small>内容手记</small><strong id="coverTitle"></strong><i></i><span id="coverDate"></span></div></div><div class="focusCopy"><h2>继续处理</h2><div id="focusSpotlight"></div></div></section>
         <section class="progressBento"><div class="ph"><h2>生产概况</h2><small>当前项目</small></div><strong id="totalRunsVal"></strong><div id="stageMix" aria-hidden="true"></div><p id="progressCaption"></p><div class="ph"><h3>新建批次</h3><small>近 7 天 · 本地日期</small></div><div id="weekTrend" aria-label="每日新建批次"></div></section>
@@ -251,13 +252,30 @@
         <button type="button" id="channelMode" aria-controls="channels">按渠道采集</button>
         <button type="button" id="sourceImportBtn" aria-controls="setup">手动导入</button>
       </nav>
+      <details class="workCard operatorDetails" id="readerSignalEntry"><summary>记录读者原话</summary>
+        <form id="readerSignalForm">
+          <div class="pair"><label>采集方向<select name="lane"><option value="own">本号读者提问</option><option value="peer">同赛道账号</option><option value="scene">生活与工作场景</option><option value="trend">站内热议</option></select></label>
+          <label>出处<input name="source_label" required maxlength="120" placeholder="例如：本号昨天的剪辑教程评论区"></label></div>
+          <label>读者原话<textarea name="quote" required maxlength="1000" rows="2" placeholder="粘贴一位读者的原话"></textarea></label>
+          <label>归到哪个问题（选填）<input name="problem" maxlength="120" placeholder="同一问题可用相同名称，例如：批量修改字幕人名"></label>
+          <div class="pair"><label>原帖链接（选填）<input name="source_url" type="url" maxlength="2048" placeholder="https://"></label><label>读者标识（选填）<input name="reader" maxlength="100" placeholder="例如：平台昵称"></label></div>
+          <button type="submit">保存原话</button><span role="status" id="readerSignalStatus"></span>
+        </form>
+      </details>
     </div>
     <section id="channels" hidden>
       <nav class="sourceWorkspaceTabs" aria-label="素材来源类型" role="tablist"><button type="button" data-config="collectionTasks" role="tab" aria-controls="collectionTasks" aria-selected="true">平台内容</button><button type="button" data-config="onlineLibraries" role="tab" aria-controls="onlineLibraries" aria-selected="false" title="Notion / 飞书资料库">资料库</button><button type="button" data-config="sourcesCard" role="tab" aria-controls="sourcesCard" aria-selected="false">网站与 API</button></nav>
       <section class="workCard" id="collectionTasks">
         <div class="sectionTitle"><div><h2>跟踪账号和话题</h2><p class="cardHintInline">填写要读取的作者或话题。平台作品由本机 Chrome 或 Edge 中的「DM 发布助手」采集。</p></div></div>
+        <details class="operatorDetails"><summary>查看采集逻辑、数量限制和修改入口</summary>
+          <p><strong>一次采什么？</strong> 每个任务跟踪一个平台上的一个账号或话题，每轮最多 1–50 条。这里新建任务默认 20 条。要换平台、账号或话题，请新建任务。</p>
+          <p><strong>每条视频采多少评论？</strong> 每条作品最多回传 20 条当前详情页已加载、能读取的评论，按页面顺序取样。扩展不会翻遍评论区或展开所有回复。相同署名和评论文字只计一次，每条文字最多保留 1000 字符。每件作品可设 0–20 条，默认 20；填 0 关闭评论采集。任务结果逐件显示实收数量和不足原因。X 暂未接入评论读取；其他平台读不到时也可能返回 0 条。</p>
+          <p><strong>什么时候采？</strong> 新建时可选手动、每小时、每 6 小时或每天。已有任务点「修改采集设置」，可填 0–43200 分钟，0 表示手动。平台任务到期后需在浏览器扩展确认本轮采集。</p>
+          <p><strong>重复作品怎么算？</strong> 同一项目按平台和作品编号识别。内容未变会跳过，内容更新可再次入库，较浅的采集结果不会覆盖已有的更完整内容。</p>
+          <p><strong>去哪里改？</strong> 条数、周期、采集账号备注和评论归类在任务卡修改。收到素材后怎么筛，在「配置」里改清洗规则。交给 AI 时，在「配置 → 流程助手」改对应环节的任务说明。</p>
+        </details>
         <details id="collectionGuide" class="operatorDetails"><summary>如何安装助手并开始采集？</summary><ol>
-          <li>在运行工作台的电脑上，用 HTTP 打开 localhost 或 127.0.0.1（默认端口 8765）。</li>
+          <li>在运行工作台的电脑上，打开工作台启动器显示的本机地址（默认端口 8765）。</li>
           <li><a href="/api/publishing/extension.zip" download>下载 DM 发布助手</a>并解压。在浏览器扩展管理页开启开发者模式，点击「加载已解压的扩展程序」，选择包含 manifest.json 的文件夹，再刷新工作台。</li>
           <li>添加任务并点「立即采集」。点「去登录并继续」打开平台，在该标签页核对或登录采集账号。如果登录后离开了目标页，返回工作台再点一次继续。</li>
           <li>在目标页打开工具栏的「DM 发布助手」，点「采集此页作品并提交」，按提示允许访问当前平台。保持弹窗打开直到出现结果，再返回工作台查看批次。</li>
@@ -269,6 +287,7 @@
           <label>采集账号备注（选填）<input name="collector_label" placeholder="例如：运营用浏览器账号"><span class="fieldHelp">仅作备注。实际采集账号取决于浏览器在该平台的登录状态。</span></label>
           <details class="taskOptions"><summary>采集条数与频率</summary>
           <label>每次最多采多少条<input name="limit" type="number" min="1" max="50" step="1" value="20" required></label>
+          <label>每件作品评论上限（0 为关闭）<input name="comment_limit" type="number" min="0" max="20" value="20" required></label>
           <label>多久采一次<select name="minutes"><option value="0">需要时手动采集</option><option value="60">每小时</option><option value="360">每 6 小时</option><option value="1440">每天</option></select></label></details>
           <button type="submit" class="primary">添加采集任务</button>
         </form>
@@ -408,7 +427,18 @@
           </div>
           <p>支持 <code>MP3</code> <code>WAV</code> <code>M4A</code> <code>MP4</code> <code>MOV</code>，自动通过 FFmpeg 抽音轨并转写为文字素材。</p>
         </button>
+        <button type="button" class="mediaModeCard" data-accept=".png,.jpg,.jpeg,.webp">
+          <strong>图片与截图</strong><p>使用本机 OCR 提取 PNG、JPEG 或 WebP 中的文字，每张最多 8 MB。</p>
+        </button>
       </div>
+
+      <section class="workCard" aria-labelledby="linkImportTitle">
+        <h2 id="linkImportTitle">单条链接入库</h2>
+        <label>公开网页或 X 帖子链接<input id="singleLinkUrl" type="url" maxlength="4000" placeholder="https://…"></label>
+        <p class="cardHint">X 帖子通过 FxTwitter 读取公开正文和媒体地址。预览后确认，才会保存到当前项目。</p>
+        <button type="button" id="singleLinkPreview">预览链接</button>
+        <div id="singleLinkResult" aria-live="polite"></div>
+      </section>
 
       <form id="importForm" class="workCard">
         <div class="setupFormGrid">
@@ -420,8 +450,8 @@
               <label>批次名称
                 <input name="name" required maxlength="100" placeholder="例如：五月读者访谈记录">
               </label>
-              <label>上传本地文件（表格 / 文稿 / PDF / 音视频）
-                <input id="file" type="file" accept=".csv,.json,.txt,.md,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm">
+              <label>上传本地文件（表格 / 文稿 / 图片 / PDF / 音视频）
+                <input id="file" type="file" accept=".csv,.json,.txt,.md,.png,.jpg,.jpeg,.webp,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm">
               </label>
             </div>
 
@@ -477,27 +507,42 @@
       <div class="pageHead">
         <div>
           <h1>配置管理</h1>
-          <p>调整项目默认规则和工作台服务。素材来源在「采集管理」管理，运营账号在「账号总览」管理。</p>
+          <p>在这里设置怎么筛素材、怎么分析、推荐几个选题。添加来源请到「采集管理」，查看账号数据请到「账号总览」。</p>
           <button type="button" id="backFromSettings" class="secondary" hidden>返回刚才的页面</button>
         </div>
         <nav class="sectionJumps" aria-label="设置分区跳转">
           <button type="button" id="settingsWelcome" hidden>首次初始化</button>
+          <a href="#projectRuleSummary">本项目规则一览</a>
           <button type="button" data-config="collectionTasks">管理平台采集</button>
           <a href="#onlineLibraries">Notion / 飞书资料库</a>
           <a href="#storageSettings">本机数据保存</a>
           <a href="#reportConnector">日报导入接口</a><a href="#draftConnector">稿件发送接口</a>
           <a href="#rulesCard">清洗、分析、选题与成稿</a>
+          <a href="#stageBots">流程助手 · AI 与 Bot</a>
           <a href="#connectionSettings">模型与多媒体服务</a>
           <a href="#serviceCredentials">授权与接口凭据</a>
           <a href="#projectCard">多项目与恢复</a>
         </nav>
       </div>
 
+      <section class="workCard" id="projectRuleSummary">
+        <h2>本项目规则一览</h2>
+        <div id="savedRuleSummary"></div>
+      </section>
+      <section class="workCard" id="stageBots">
+        <h2>流程助手</h2>
+        <p>给采集、清洗、分析和选题分别指定助手。接入外部模型时，分配给它的内容会交给该模型处理。锁题仍由你决定。</p>
+        <p>连续两个环节都分配了助手时，前一个完成后会自动交给下一个。遇到内置环节，就回到批次继续处理。</p>
+        <form id="stageBotCreate"><label>助手名称<input name="name" required maxlength="80" placeholder="例如：我的清洗助手"></label>
+          <button type="submit" class="secondary">创建接入密钥</button>
+        </form>
+        <div id="stageBotToken" role="status" style="overflow-wrap:anywhere"></div><div id="stageBotBoard"></div>
+      </section>
       <section class="workCard" id="storageAdvanced">
       <form id="storageSettings" class="narrowCard">
         <h2>本机数据保存</h2><p id="storageLocation"></p>
         <p class="fieldHelp">在工作台电脑运行 <code>python backup.py location</code> 可查看当前数据库的完整路径。</p>
-        <p>工作数据库保存全部项目、素材、配图、稿件和账号日报。当前使用本机 SQLite，工作台会自动创建和管理，不需要填写连接信息。</p>
+        <p>项目、素材、配图、稿件和账号日报都保存在这台电脑上。工作台会自动建立数据库。</p>
         <p>Notion／飞书资料库在「采集管理 → 按渠道采集 → 资料库」管理。导入的素材、稿件和历史记录保存在这里。</p>
         <details class="operatorDetails"><summary>更换本机保存文件夹</summary><p class="fieldHelp">仅在需要保存到另一块硬盘时修改。填写的是运行工作台的电脑上的路径，不是手机路径或数据库地址。</p>
         <label>新的完整文件夹路径<input name="directory" autocomplete="off" placeholder="填写新位置；不修改则无需保存"></label>
@@ -540,7 +585,7 @@
         <div class="sectionTitle">
           <div>
             <h2>项目处理规则</h2>
-            <p class="cardHintInline">用于当前项目后续的新批次；已有批次保留原配置，重算时创建新批次。</p>
+            <p class="cardHintInline">改好后，点「保存项目默认规则」。</p>
           </div>
           <span id="connectionStatus" class="statusSummary"></span>
         </div>
@@ -573,11 +618,11 @@
               <input name="focus" maxlength="200" placeholder="例如：交付周期、成本、用户体验">
             </label>
           </div>
-          <label>选题阶段 · 跨素材聚类主题词（多个词用逗号分隔，命中多条素材自动生成候选专题）
+          <label>按哪些主题合并素材（多个主题用逗号分隔）
             <input name="topics" maxlength="500" placeholder="例如：周末, 排班, 会员留存, AI 工作流">
           </label>
           <div class="pair">
-            <label>生产阶段 · 默认目标读者受众
+            <label>主要写给谁
               <input name="audience" maxlength="200" placeholder="例如：一线产品经理与内容运营团队">
             </label>
             <label>生产阶段 · 默认成稿文体
@@ -733,19 +778,22 @@
   <script src="/ui-icons.js?v=20261127-ux1"></script>
   <script src="/accounts.js?v=20261128-r1"></script>
   <script src="/integrations.js?v=20261128-r1"></script>
-  <script src="/dashboard.js?v=20261128-collection"></script>
-  <script src="/collection-tasks.js?v=20261128-collection"></script>
+  <script src="/dashboard.js?v=20261130-signals"></script>
+  <script src="/collection-tasks.js?v=20261130-signals"></script>
   <script src="/processing-settings.js?v=20261128-r1"></script>
   <script src="/online-libraries.js?v=20261128-r1"></script>
-  <script src="/workflow-settings.js?v=20261128-r1"></script>
+  <script src="/workflow-settings.js?v=20261130-signals"></script>
   <script src="/stage-tools.js?v=20261128-r1"></script>
   <script src="/service-credentials.js?v=20261127-ux1"></script>
   <script src="/draft-archive.js?v=20261128-r1"></script>
   <script src="/source-workspace.js?v=20261128-r1"></script>
-  <script src="/configuration-center.js?v=20261128-r1"></script>
+  <script src="/stage-bots.js?v=1"></script>
+  <script src="/configuration-center.js?v=20261130-bots"></script>
   <script src="/date-picker.js?v=20261127-ui6"></script>
   <script src="/select-control.js?v=20261127-ui6"></script>
-  <script src="/library.js?v=20261128-r1"></script>
+  <script src="/reader-signals.js?v=1"></script>
+  <script src="/peer-report.js?v=1"></script>
+  <script src="/library.js?v=20261130-signals"></script>
   <script src="/publishing.js?v=20261128-r1"></script>
   <script src="/workbench-ux.js?v=20261128-r1"></script>
 </body>

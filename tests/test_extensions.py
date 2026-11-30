@@ -13,6 +13,22 @@ from test_workbench import WorkbenchFixture
 
 
 class ExtensionTests(WorkbenchFixture):
+    def test_public_post_preview_preserves_source_and_requires_separate_import(self):
+        path = '/api/import-link-preview'
+        url = 'https://x.com/author/status/123'
+        post = {'id':'123','author':{'screen_name':'author'},'text':'访谈原文',
+                'media':{'all':[{'type':'video','url':'https://example.org/video.mp4'}]}}
+        with patch('connections.fetch_source',return_value=(json.dumps({'tweet':post}).encode(),'utf-8')) as fetch:
+            item = self.client.post(path,json={'url':url+'?s=19'}).json()
+            self.assertEqual(fetch.call_args.args[0],'https://api.fxtwitter.com/author/status/123')
+        self.assertEqual(item['url'],url)
+        library = '/api/projects/1/library/materials'
+        self.assertEqual(self.client.get(library).json()['total'],0)
+        self.client.post('/api/runs',json={'name':'原帖','filename':'原帖','format':'json','content':json.dumps([item])}).raise_for_status()
+        saved, = self.client.get(library).json()['items']
+        self.assertEqual((saved['author'],saved['media_links'],saved['source_url']),('@author',item['media'],url))
+        self.assertEqual(self.client.post(path,json={'url':'https://x.com/author'}).status_code,422)
+
     def test_scan_pdf_passes_text_arguments_to_renderer(self):
         pages = [{"page": 1, "body": ""}]
         with patch("extraction.shutil.which", side_effect=lambda name: name), patch("extraction.subprocess.run") as run:

@@ -1,9 +1,9 @@
 (() => {
   const names = {materials: '素材库', topics: '选题库', drafts: '成稿库'};
   const descriptions = {
-    materials: '按来源、状态或批次检索原始与清洗后正文，支持跨来源勾选合并为新分析批次。',
-    topics: '对照推荐理由与跨素材原句证据，核实独立来源后一键进入内容生产。',
-    drafts: '回查最新修改的多版本成稿，直接导出 Markdown 或反向追溯原始素材。'
+    materials: '按来源或批次找素材，查看原文和清洗结果。勾选多份素材，可以放在一起分析。',
+    topics: '查看每日读者问题与各批次候选，核对依据后锁题。',
+    drafts: '查看稿件的历史版本、找到原始素材，或导出 Markdown 文件。'
   };
   const limit = 20;
   let session;
@@ -353,6 +353,17 @@
         if (activePage(page)) notify(item.title + ' · ' + difference, 'ok');
       });
       if (item.created) detail.append(node('small', '批次日期 · ' + batchCalendarDay(item.created)));
+      if (typeof item.author === 'string' && item.author) detail.append(node('p', '作者 · ' + item.author));
+      for (const media of item.media_links || []) {
+        if (typeof media?.url !== 'string') continue;
+        try {
+          const url = new URL(media.url);
+          if (url.protocol !== 'https:' || url.username || url.password) continue;
+          const link = node('a', '打开原帖媒体 · ' + (media.type || '附件'), 'download');
+          link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+          actionBar.append(link);
+        } catch {}
+      }
       if (item.source_url) {
         try {
           const url = new URL(item.source_url);
@@ -419,6 +430,8 @@
       detail.append(references(page, item));
     } else {
       if (page.kind === 'topics') {
+        content(detail, '开头钩子', item.hook);
+        content(detail, '留人点 · 看完能得到什么', item.payoff);
         content(detail, '推荐理由', item.reason || item.excerpt);
       } else {
         const meta = [
@@ -795,6 +808,7 @@
     if (options.origin) titleWrap.prepend(button(options.originLabel, handle(() => options.origin.restore()), 'ghost'));
     head.append(titleWrap, buildHeaderActions(kind));
     root.replaceChildren(head);
+    if (kind === 'topics' && !options.run_id) root.append(window.readerSignals.daily(page.project));
 
     const filters = node('div', '', 'lib-filters');
     page.query = node('input');

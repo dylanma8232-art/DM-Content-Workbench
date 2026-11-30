@@ -6,6 +6,10 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = '''
+peer_report.py web/peer-report.js tests/test_peer_report.py tests/peer_report_browser.py
+stage_bots.py stage_playbook.py tools/model_stage_worker.py web/stage-bots.js documents/阶段助手接入.md
+tests/stage_bots_browser.py tests/test_stage_bots.py tests/test_model_stage_worker.py
+reader_signals.py web/reader-signals.js tests/reader_signals_browser.py tests/test_reader_signals.py tools/publish-extension/test_reader_comments.py tools/publish-extension/test_collection_upload.py documents/读者信号与每日选题方案.md
 README.md README_EN.md CHANGELOG.md PRODUCT.md DESIGN.md documents/工作台全面强化计划.md LICENSE NOTICE assets/overview.png assets/evidence.png assets/draft-review.png requirements.txt requirements-local-ai.txt local_ai.py local_asr.py processing_settings.py online_libraries.py tools/start_local_workbench.py 启动工作台.command Dockerfile compose.yaml .dockerignore .dm.env.example .gitignore
 .github/workflows/check.yml tools/build_release.py tests/release_browser.py tests/workflow_overview_browser.py tests/library_browser.py tests/test_platform_account_management.py
 tests/collection_media_browser.py tests/collection_extension_browser.py tests/publishing_browser.py tests/long_lists_browser.py
@@ -48,7 +52,7 @@ def build():
             path = ROOT / name
             if path.resolve() != path or not path.is_file():
                 raise ValueError(f'Invalid release file: {name}')
-            entry = ZipInfo('DM-Content-Workbench/' + name)
+            entry = ZipInfo(out.stem + '/' + name)
             entry.external_attr = (0o100755 if name.endswith('.command') else 0o100644) << 16
             archive.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
     stage.replace(out)

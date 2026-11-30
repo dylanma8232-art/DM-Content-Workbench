@@ -4,7 +4,7 @@
   const workspace=element('div','','settingsWorkspace');
   settings.prepend(byId('backFromSettings'));
   const body=element('div','','settingsGroup');
-  const panels=['storageAdvanced','thirdParty','rulesCard','connectionSettings','projectCard'].map(byId).filter(Boolean);
+  const panels=['storageAdvanced','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
   nav.classList.add('settingsTabs');nav.setAttribute('aria-label','配置分类');
   settings.append(workspace);workspace.append(nav,body);
   for(const panel of panels){panel.classList.add('configSection');body.append(panel);}
@@ -14,12 +14,50 @@
   let mobileStage = stages[0];
   const scopes=element('p','','configHelp');scopes.setAttribute('role','status');
   body.prepend(scopes);
+  function ruleSummary() {
+    const project = currentProject();
+    const root = byId('savedRuleSummary');
+    const saved = project.settings;
+    const edit = (label, target) => {
+      const button = element('button', label, 'secondary');
+      button.type = 'button';
+      button.onclick = handle(() => openConfigSection(target));
+      return button;
+    };
+    const collection = element('section');
+    const sample = element('p', '正在读取当前任务…');
+    collection.append(element('h3', '采集'), sample, element('p', '每轮 1–50 条作品，每条作品 0–20 条评论。平台任务到期后需在扩展确认；修改任务后按新设置开始下一轮。'), edit('查看和修改采集任务', 'collectionTasks'));
+    root.replaceChildren(collection);
+    api('/api/projects/' + project.id + '/collection-tasks?limit=3').then(result => {
+      if (!sample.isConnected) return;
+      sample.textContent = result.total ? '已配置 ' + result.total + ' 个平台任务。最近的任务：' : '当前项目尚未添加平台任务。';
+      for (const task of result.tasks) sample.append(element('span', task.query + ' · 每轮最多 ' + task.limit + ' 条作品 · 每条最多 ' + task.comment_limit + ' 条评论 · ' + (task.minutes ? '每 ' + task.minutes + ' 分钟' : '手动'), 'summaryTask'));
+    }).catch(error => { sample.textContent = error.message; });
+    for (const [target, title] of [['cleaningConfig','清洗'], ['analysisConfig','分析'], ['topicConfig','选题']]) {
+      const section = element('section');
+      section.append(element('h3', title));
+      for (const control of byId(target).querySelectorAll('input[name],select[name],textarea[name]')) {
+        const value = saved[control.name];
+        if (value == null) continue;
+        const name = control.labels?.[0]?.firstChild?.textContent.trim() || control.name;
+        const shown = control.type === 'checkbox' ? (value ? '开' : '关') : control.options ? Array.from(control.options).find(option => option.value === String(value))?.text || value : value;
+        const bounds = control.type === 'number' ? '（范围 ' + control.min + '–' + control.max + '）' : '';
+        section.append(element('p', name + '：' + (shown === '' ? '未填写' : shown) + bounds));
+      }
+      section.append(edit('修改' + title + '规则', target));
+      root.append(section);
+    }
+    root.append(element('p', '项目处理规则保存后用于新批次。要把已有批次按新规则处理，请打开该批次并选择重算。流程助手在领取任务时取得阶段说明。'), edit('查看助手和任务说明', 'stageBots'));
+  }
   function open(target=current) {
     const connector=['reportConnector','draftConnector'].includes(target);
     const node=byId(connector?'thirdParty':target);
     const panel=panels.find(item=>item===node||item.contains(node));
     if(!panel)return false;
     current=target;
+    if (target==='projectRuleSummary') ruleSummary();
+    if (target==='stageBots') window.stageBotSettings?.open(projectId);
+    else window.stageBotSettings?.close();
     if (route?.panel === 'settings') recordRoute('settings', {section:target});
     for(const item of panels)item.hidden=item!==panel;
     byId('storageSettings').hidden=false;
@@ -50,7 +88,7 @@
       if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
     }
     const global=['storageAdvanced','connectionSettings'].includes(panel.id);
-    scopes.textContent=global ? '全局服务与存储 · 影响这台工作台的所有项目。' : panel.id==='rulesCard' ? '项目默认规则 · '+currentProject().name+'。导入时可在「本批清洗与分析参数」单独覆盖。' : '当前项目：'+currentProject().name;
+    scopes.textContent=global ? '这里的设置对这台电脑上的所有项目生效。' : panel.id==='rulesCard' ? '正在设置「'+currentProject().name+'」。只想改这一次？导入时展开「本批清洗与分析参数」。' : '当前项目：'+currentProject().name;
     return true;
   }
   for(const link of nav.querySelectorAll('a[href^="#"]'))link.onclick=handle(async event=>{

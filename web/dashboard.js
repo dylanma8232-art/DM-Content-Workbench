@@ -27,7 +27,8 @@ const sourceKindSpecs = {
   }
 };
 
-const ALL_FILE_ACCEPT = '.csv,.json,.txt,.md,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm';
+const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp';
+const ALL_FILE_ACCEPT = '.csv,.json,.txt,.md,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm,' + IMAGE_ACCEPT;
 
 let active = null;
 let filename = '';
@@ -80,6 +81,8 @@ async function restoreRoute(saved) {
 
 function switchProject(id) {
   if (id !== projectId) {
+    window.readerSignals?.resetEntry();
+    window.stageBotSettings?.close();
     if (sourceChanged && window.confirm('保留「' + currentProject().name + '」未保存的来源配置？切回此项目后可继续编辑。取消将放弃这些修改。')) {
       projectSourceDrafts.set(projectId, {id: editingSource, fields: Object.fromEntries(new FormData(byId('source')))});
     }
@@ -228,6 +231,7 @@ function view(id, options = {}) {
   byId('mobileNavToggle').textContent='全部栏目';
   byId('mobileNavToggle').closest('.topBar').classList.remove('navExpanded');
   if (id !== 'channels') window.collectionTasks?.close();
+  if (id !== 'settings') window.stageBotSettings?.close();
   for (const panel of panels) byId(panel).hidden = panel !== id;
   const inCollection = id === 'channels' || id === 'setup';
   byId('collectionHeader').hidden = !inCollection;
@@ -275,6 +279,8 @@ function captureImportForm() {
 }
 
 function resetImportDraft(project = projectId) {
+  byId('singleLinkResult').replaceChildren();
+  byId('singleLinkUrl').value = '';
   for (const control of importDraft?.pending || []) control.disabled = false;
   importDraft = {project, pending: new Set()};
 }
@@ -390,6 +396,18 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
   active = run;
   const data = run.payload;
   const path = '/' + run.id;
+  const botStage = ['', 'cleaning', 'analysis', 'topic'][run.stage];
+  const botPath = '/api/projects/' + run.project_id + '/bots';
+  let assignedBot;
+  if (botStage) {
+    const assignment = await request(path + '/assigned-assistant');
+    if (version !== navigationVersion) return;
+    assignedBot = assignment.name ? assignment : null;
+  }
+  const dispatchBot = async () => {
+    await api(botPath + '/jobs', 'POST', {stage_id:botStage, run_id:run.id});
+    if (version === navigationVersion) notify('已交给' + assignedBot.name + '，可在「配置 → 流程助手」查看进度。', 'ok');
+  };
   const replayWithPreview = async () => {
     const projects = await api('/api/projects');
     if (version !== navigationVersion) return;
@@ -451,6 +469,12 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
 
   /* Primary Stage Action Card */
   const primaryCard = element('section', '', 'stageCard primaryStage');
+  if (run.editorial_reviews?.length) {
+    const history = element('details');
+    history.append(element('summary', run.stage === 3 ? '本项目最近的选题复盘' : '本选题的作品复盘'));
+    for (const item of run.editorial_reviews) history.append(element('p',[item.title,item.platform,item.account,item.decision,item.note].join(' · ')));
+    primaryCard.append(history);
+  }
   const previous = ['','已导入 ' + data.materials.length + ' 条素材','已完成清洗',
     '已提取 ' + (data.insights?.length || 0) + ' 条素材证据','已确认选题','已保存版本 ' + (data.drafts?.length || 0)];
   primaryCard.append(element('p', [stageNames[run.stage - 1], previous[run.stage], '下一步 · ' + nextAction[run.stage - 1]].join(' ｜ '), 'cardHint'));
@@ -466,7 +490,15 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
     head.append(element('h2', data.topic ? data.topic.title : stageTitles[run.stage]));
     primaryCard.append(head);
 
-    if (run.stage === 1) {
+    if (assignedBot) {
+      primaryCard.append(element('p', '本环节由「' + assignedBot.name + '」按项目中的任务说明处理。', 'cardHint'));
+      if (run.stage === 3) {
+        const generate = element('button', '请助手生成候选选题', 'secondary');
+        generate.type = 'button';
+        generate.onclick = handle(dispatchBot);
+        primaryCard.append(generate);
+      }
+    } else if (run.stage === 1) {
       primaryCard.append(element(
         'p',
         '本批共载入 ' + data.materials.length + ' 条原始记录。点击下方按钮将按「最短保留 ' + (data.config.min_length || 1) + ' 字、' + ({off:'不去重', similar:'相似正文去重', exact:'全文精确去重'}[data.config.dedup_mode] || '全文精确去重') + '」执行清洗。',
@@ -486,8 +518,16 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
 
     window.stageTools?.mountCleaning(run, primaryCard);
     let candidate, title;
+    let readStrategy;
+    const editorial = {};
     if (run.stage === 3) {
       if (!data.insights.length || (data.recommendations && !data.recommendations.length)) {
+        if (assignedBot && data.insights.length) {
+          primaryCard.append(element('p', '本批已有分析证据，尚无候选题。请在流程助手的任务记录中查看选题进度。'));
+          task.append(primaryCard);
+          await historyList();
+          return;
+        }
         primaryCard.append(element('p', data.insights.length ? '当前素材尚未达到选题配置中的来源条件。可补充资料，或调整来源门槛后新建重算批次。' : '当前批次没有通过清洗的有效素材，无法提取证据。你可以调低最短字数规则后重算，或导入新材料。', 'cardHint'));
         const actions = element('div', '', 'formActions');
         const again = element('button', '按当前项目规则重算', 'primary');
@@ -523,6 +563,48 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
         pair.append(label);
       }
       primaryCard.append(pair);
+      const profiles = {
+        '资讯跟进':['发生了什么变化，对谁有影响？','是否有原始公告、发布日期和适用范围？'],
+        '工具实测':['在什么场景下，相比现有做法有什么变化？','是否有同一批样本、对照条件和实际结果？'],
+        '教程案例':['读者怎样复现这个案例？','环境、关键步骤和可检查的结果是否齐全？']
+      };
+      const strategyCard = element('section','','rationaleBox');
+      strategyCard.append(element('h3','候选编辑卡'));
+      const control = (caption,tag,options=[]) => {
+        const label = element('label',caption), input = element(tag);
+        for (const option of options) input.add(new Option(option,option));
+        if (tag==='textarea') input.maxLength=500;
+        label.append(input);strategyCard.append(label);return input;
+      };
+      const profile = control('编辑策略','select',Object.keys(profiles));
+      const excerpt = element('p'); strategyCard.append(excerpt);
+      const angle = control('可写角度','textarea');
+      const gap = control('待核对的问题','textarea');
+      const decision = control('编辑判断','select',['可以写','先补证据','暂存']);
+      const drafts = new Map(Object.entries(data.candidate_strategies || {}));
+      let displayedKey;
+      readStrategy = () => ({profile:profile.value,decision:decision.value,angle:angle.value.trim(),gap:gap.value.trim()});
+      const useProfile = choice => {
+        angle.value = (choice.title + '：' + profiles[profile.value][0]).slice(0,500);
+        gap.value = profiles[profile.value][1];
+      };
+      profile.onchange = () => useProfile(choices.find(row=>row.key===candidate.value));
+      const save = element('button','保存候选判断','secondary'); save.type='button';
+      save.onclick = handle(async () => {
+        const key = candidate.value, strategy = readStrategy();
+        if (!strategy.angle) throw Error('请填写可写角度');
+        await request(path+'/candidate-strategy/'+encodeURIComponent(key),'PUT',strategy);
+        if (active?.id===run.id) notify('已保存候选判断。','ok');
+      });
+      strategyCard.append(save);primaryCard.append(strategyCard);
+      for (const [key, caption] of [['audience','写给谁'],['reader_question','读者要解决什么问题'],['contribution','一手材料和待补证据'],['hypothesis','这次想验证什么'],['main_metric','主要观察指标']]) {
+        const label = element('label',caption + '（选填）');
+        const input = element(key === 'main_metric' ? 'select' : 'input');
+        if (key === 'main_metric') for (const value of ['', '阅读／播放','互动']) input.add(new Option(value || '暂不指定',value));
+        else input.maxLength = key === 'audience' ? 200 : 500;
+        if (key === 'audience') input.value = data.config.audience || '';
+        label.append(input); primaryCard.append(label); editorial[key] = input;
+      }
 
       const rationale = element('div', '', 'rationaleBox');
       const compare = element('select');
@@ -534,7 +616,21 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
       }
       const explain = () => {
         const choice = choices.find(row => row.key === candidate.value) || choices[0];
-        if (choice) rationale.textContent = '推荐依据：' + choice.reason + ' · 关联源素材 ' + choice.ids.map(id => '#' + id).join('、');
+        if (choice && choice.key !== displayedKey) {
+          if (displayedKey) drafts.set(displayedKey,readStrategy());
+          displayedKey = choice.key;
+          const saved = drafts.get(choice.key);
+          profile.value = saved?.profile || '资讯跟进';useProfile(choice);
+          if (saved) {angle.value=saved.angle;gap.value=saved.gap;}
+          decision.value = saved?.decision || '可以写';
+          const insight = data.insights.find(row=>choice.ids.includes(row.id) && row.quote);
+          excerpt.textContent = insight ? '材料依据 #'+insight.id+' · '+insight.quote : '暂无可显示的摘录';
+        }
+        if (choice) {
+          rationale.textContent = '推荐依据：' + choice.reason + ' · 关联源素材 ' + choice.ids.map(id => '#' + id).join('、');
+          if (choice.hook) rationale.append(element('p', '开头钩子：' + choice.hook));
+          if (choice.payoff) rationale.append(element('p', '读者收获：' + choice.payoff));
+        }
         if (!choice || choices.length < 2) return;
         const otherKey = compare.value;
         const others = choices.filter(row => row !== choice);
@@ -564,6 +660,7 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
     let production = {};
     if (run.stage === 4) {
       const cited = new Set(data.topic.ids || [data.topic.id]);
+      if (data.topic.strategy) primaryCard.append(element('p',data.topic.strategy.profile+' · '+data.topic.strategy.angle),element('p','待核对：'+(data.topic.strategy.gap || '未填写')));
       primaryCard.append(element('p','写稿依据 · ' + data.materials.filter(row => cited.has(row.id)).map(row => '#' + row.id + ' ' + row.title).join('、'), 'cardHint'));
       if (data.topic?.reason) {
         primaryCard.append(element('p', '已立项选题依据：' + data.topic.reason, 'cardHint'));
@@ -577,7 +674,7 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
       if (connectionCache.model) engine.value = 'model';
 
       const audience = element('input', '');
-      audience.value = data.config.audience || '';
+      audience.value = data.topic.brief?.audience || data.config.audience || '';
       audience.placeholder = '例如：科技从业者、产品团队、社区读者';
       const style = element('input', '');
       style.value = data.config.style || '文章';
@@ -614,12 +711,20 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
         const label=element('label',caption);label.append(input);primaryCard.append(label);
       }
       production = {engine, audience, style, target_words, writing_requirements, outline};
+      if (data.topic.brief?.reader_question) writing_requirements.value = [writing_requirements.value,'读者问题：' + data.topic.brief.reader_question].filter(Boolean).join('。').slice(0,4000);
     }
 
     advanceBtn.onclick = handle(async () => {
       if (window.stageTools?.hasPending(run.id)) throw Error('请先保存人工筛选，再继续分析。');
+      if (assignedBot && run.stage < 3) return dispatchBot();
       for (const input of Object.values(production)) if (!input.reportValidity()) return;
       const values=Object.fromEntries(Object.entries(production).map(([key,input])=>[key,input.type==='number'?Number(input.value):input.value]));
+      for (const [key,input] of Object.entries(editorial)) values[key] = input.value;
+      if (readStrategy) {
+        values.strategy = readStrategy();
+        if (values.strategy.decision!=='可以写') throw Error('可先保存候选判断，准备写稿时再选「可以写」。');
+        if (!values.strategy.angle) throw Error('请填写可写角度');
+      }
       const label = advanceBtn.textContent;
       advanceBtn.textContent = ['','正在清洗…','正在分析…','正在确认选题…','正在生成草稿…'][run.stage];
       advanceBtn.setAttribute('aria-busy', 'true');
@@ -639,6 +744,11 @@ async function show(run, selectedCandidate, origin = route?.panel === 'detail' ?
     head.append(element('h2', data.topic ? data.topic.title : run.name), makeReviewBadge('版本 ' + data.drafts.length + ' · ' + statusLabel));
     primaryCard.append(head);
 
+    if (data.generation?.evidence) {
+      const evidence = element('details');
+      evidence.append(element('summary', '查看起草时使用的素材摘录'), element('pre', data.generation.evidence, 'publishBody'));
+      primaryCard.append(evidence);
+    }
     const label = element('label', '编辑 Markdown · 版本 ' + data.drafts.length);
     const editor = element('textarea', '');
     editor.rows = 12;
@@ -909,9 +1019,10 @@ byId('file').onchange = handleImport(async current => {
     setMediaMode('.csv,.json,.txt,.md');
     byId('file').accept = ALL_FILE_ACCEPT;
   } else {
-    const limit = format === 'pdf' ? 10000000 : 25000000;
+    const image = IMAGE_ACCEPT.split(',').includes('.' + format);
+    const limit = image ? 8000000 : format === 'pdf' ? 10000000 : 25000000;
     if (file.size > limit) throw Error('文件超过 ' + limit / 1000000 + ' MB');
-    setMediaMode(format === 'pdf' ? '.pdf' : '.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm');
+    setMediaMode(image ? IMAGE_ACCEPT : format === 'pdf' ? '.pdf' : '.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm');
     byId('file').accept = ALL_FILE_ACCEPT;
     const upload = new FormData();
     upload.append('file', file);
@@ -934,6 +1045,30 @@ byId('file').onchange = handleImport(async current => {
   extractedFrom = extracted;
   if (!fields.name.value) fields.name.value = filename.slice(0, 100);
   mapping();
+});
+
+const linkField = byId('singleLinkUrl');
+const linkResult = byId('singleLinkResult');
+linkField.oninput = () => linkResult.replaceChildren();
+byId('singleLinkPreview').onclick = handleImport(async current => {
+  const url = linkField.value.trim();
+  linkResult.replaceChildren();
+  if (!url || !linkField.reportValidity()) throw Error('请填写公开链接');
+  const item = await api('/api/import-link-preview', 'POST', {url});
+  if (!current() || url !== linkField.value.trim()) return;
+  linkResult.append(element('h3', item.title), element('p', [item.author, item.url].filter(Boolean).join(' · ')), element('p', item.body));
+  for (const media of item.media || []) linkResult.append(element('p', media.type + ' · ' + media.url));
+  const save = element('button', '确认导入这条素材');
+  save.type = 'button';
+  save.onclick = handleImport(async stillCurrent => {
+    const version = navigationVersion;
+    const run = await request('', 'POST', {...importValues(), name:item.title.slice(0,100), filename:item.title.slice(0,255),
+      format:'json', content:JSON.stringify([item]), body_field:'body', title_field:'title', extracted_from:null});
+    if (!stillCurrent() || !current() || version !== navigationVersion) return;
+    save.remove();
+    await show(run);
+  });
+  linkResult.append(save);
 });
 
 byId('sample').onclick = () => {
@@ -1398,6 +1533,7 @@ byId('restorePage').onsubmit = handle(async () => {
 function rememberRuleEdits() {
   const values = Object.fromEntries(new FormData(byId('rules')));
   values.remove_links = byId('rules').elements.remove_links.checked;
+  values.require_source_url = byId('rules').elements.require_source_url.checked;
   projectRuleDrafts.set(projectId, values);
   pendingRuleEdits = true;
 }
@@ -1406,8 +1542,9 @@ byId('rules').onsubmit = handle(async () => {
   const id = projectId;
   const savedDraft = projectRuleDrafts.get(id);
   const rules = Object.fromEntries(new FormData(byId('rules')));
-  for (const key of ['min_length','evidence_count','analysis_max_tokens','topic_limit','min_topic_sources','target_words','generation_max_tokens','dedup_threshold']) if (rules[key]!==undefined) rules[key]=Number(rules[key]);
+  for (const key of ['min_length','evidence_count','analysis_max_tokens','topic_limit','daily_topic_limit','min_topic_sources','target_words','generation_max_tokens','dedup_threshold']) if (rules[key]!==undefined) rules[key]=Number(rules[key]);
   rules.remove_links = byId('rules').elements.remove_links?.checked || false;
+  rules.require_source_url = byId('rules').elements.require_source_url?.checked || false;
   rules.archive_library_id = rules.archive_library_id ? Number(rules.archive_library_id) : null;
   await api('/api/projects/' + id, 'PUT', rules);
   if (projectRuleDrafts.get(id) === savedDraft) projectRuleDrafts.delete(id);
@@ -1840,7 +1977,7 @@ function drawOverview(data) {
   }
   workflowList(entries,'todo',actions,action => action.render());
   queue.hidden = !actions.length;
-  queue.querySelector('summary').textContent = '工作流待办（' + actions.length + '）';
+  queue.querySelector('summary').textContent = '需要你处理（' + actions.length + '）';
   const exceptions = data.conflicts.length + data.failures.length;
   byId('batchHistory').closest('details').querySelector('summary').textContent = exceptions ? '采集与同步 · ' + exceptions + ' 项异常' : '采集与同步记录';
 
@@ -1882,6 +2019,14 @@ async function refreshOverview() {
     ...shelfDefs.map(async ([kind, target, emptyText]) => {
       const shelf = byId(target);
       try {
+        if (kind === 'topics') {
+          const board = await api(base + '/signals');
+          if (!current()) return;
+          shelf.replaceChildren();
+          for (const topic of board.shortlist) line(shelf, topic.problem, topic.reason, () => window.openLibrary('topics'));
+          if (!board.shortlist.length) shelf.append(element('p', emptyText));
+          return;
+        }
         const result = await api(base + '/library/' + kind + '?limit=3&compact=true&preview=true' + (kind === 'topics' ? '&status=' + encodeURIComponent('候选') : ''));
         if (!current()) return;
         shelf.replaceChildren();
@@ -2047,7 +2192,7 @@ async function finishWelcome(choice) {
   const values = {name: fields.name.value.trim(), audience: fields.audience.value.trim(), style: fields.style.value.trim()};
   const query = fields.query.value.trim();
   if (query) values.collection = {platform:fields.platform.value, mode:fields.mode.value, query,
-    limit:fields.limit.valueAsNumber, minutes:Number(fields.minutes.value)};
+    limit:fields.limit.valueAsNumber, comment_limit:fields.comment_limit.valueAsNumber, minutes:Number(fields.minutes.value)};
   if (query && fields.collector_label.value.trim()) values.collection.collector_label = fields.collector_label.value.trim();
   const directory = byId('welcomeDirectory').value.trim();
   if (directory) values.directory = directory;

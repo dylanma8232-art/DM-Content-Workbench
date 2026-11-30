@@ -789,3 +789,5 @@ pre, blockquote {
   .segNav button { padding: 5px 0; justify-content: center; font-size: 12px; }
   .historyPopover { width: min(320px, 90vw); }
 }
+#singleLinkResult { overflow-wrap: anywhere; }
+#singleLinkResult p { white-space: pre-wrap; }

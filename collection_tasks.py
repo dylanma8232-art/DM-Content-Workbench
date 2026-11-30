@@ -5,6 +5,8 @@ import json
 import re
 import secrets
 import time
+import psutil
+from stage_bots import dispatch_collected_run
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 
@@ -39,10 +41,13 @@ RESERVED = {"instagram": {"p", "reel", "reels", "accounts", "explore", "direct",
 Identifier = Annotated[int, Field(ge=1, le=2**63 - 1)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True)]
 CollectorLabel = Annotated[Text, Field(max_length=256)]
+SignalLane = Literal['peer', 'scene', 'trend', 'own']
 PLUGIN_PENDING = '等待浏览器插件采集并回传作品'
 
 
 class TaskForm(BaseModel):
+    comment_limit: int = Field(default=20, strict=True, ge=0, le=20)
+    signal_lane: SignalLane | None = None
     collector_label: CollectorLabel | None = None
     platform: Literal["instagram", "tiktok", "douyin", "xiaohongshu", "bilibili", "x"]
     mode: Literal["account", "topic"]
@@ -52,6 +57,8 @@ class TaskForm(BaseModel):
 
 
 class TaskSettings(BaseModel, extra='forbid'):
+    comment_limit: int = Field(default=20, strict=True, ge=0, le=20)
+    signal_lane: SignalLane | None = None
     collector_label: CollectorLabel | None = None
     limit: int = Field(strict=True, ge=1, le=50)
     minutes: int = Field(strict=True, ge=0, le=43200)
@@ -82,7 +89,15 @@ class VisualFrame(BaseModel):
     status: str = Field(max_length=50)
 
 
+class ReaderComment(BaseModel):
+    quote: Text = Field(min_length=1, max_length=1000)
+    reader: Text = Field(default='', max_length=100)
+
+
 class Item(BaseModel):
+    comment_read_status: Literal['detail_unavailable','read','login_required','time_limit','no_permission'] | None = None
+    comment_limit: int | None = Field(default=None,strict=True,ge=0,le=20)
+    reader_comments: list[ReaderComment] = Field(default_factory=list, max_length=20)
     external_id: Text = Field(min_length=1, max_length=128)
     title: Text = Field(max_length=500)
     body: Text = Field(max_length=50000)
@@ -178,11 +193,45 @@ def normalized(platform, item):
             raise HTTPException(422, '详情访问地址与作品不一致')
     if not item.title and not item.body:
         raise HTTPException(422, '作品缺少标题和正文')
-    return {**item.model_dump(), 'url': 'https://' + HOSTS[platform] + path}
+    record = {**item.model_dump(), 'url': 'https://' + HOSTS[platform] + path}
+    for key in ('comment_read_status','comment_limit'):
+        if record[key] is None:
+            del record[key]
+    if not record['reader_comments']:
+        del record['reader_comments']
+    return record
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def limit_comments(record, limit):
+    record['comment_limit'] = limit
+    unique = {}
+    for comment in record.pop('reader_comments', []):
+        if len(unique) >= limit:
+            break
+        unique.setdefault((comment['quote'],comment['reader']),comment)
+    if unique:
+        record['reader_comments'] = list(unique.values())
+
+
+def comment_feedback(record, platform):
+    limit = record.get('comment_limit',20)
+    count = len(record.get('reader_comments',[]))
+    reason = ''
+    if not limit:
+        reason = '本任务已关闭评论采集'
+    elif count < limit:
+        if platform == 'x':
+            reason = 'X 暂不支持读取评论'
+        else:
+            reason = {'time_limit':'详情读取超时','no_permission':'未授权读取详情页',
+                      'login_required':'页面跳转或需要登录','detail_unavailable':'未能定位作品详情区',
+                      'read':'当前页面可读取的去重评论不足上限'}.get(record.get('comment_read_status'),
+                      '旧版回传未记录评论不足原因')
+    return dict(count=count,limit=limit,reason=reason)
 
 
 def initialize(conn):
@@ -204,22 +253,48 @@ def initialize(conn):
         conn.execute('ALTER TABLE collection_posts ADD COLUMN depth_rank INTEGER NOT NULL DEFAULT 0')
     if 'quality' not in columns:
         conn.execute('ALTER TABLE collection_posts ADD COLUMN quality INTEGER NOT NULL DEFAULT 0')
+    conn.execute('''CREATE TABLE IF NOT EXISTS collection_retry_checkpoint(task INTEGER, origin INTEGER,
+        external_id TEXT, input_hash TEXT, result TEXT, PRIMARY KEY(task,origin,external_id))''')
+    conn.execute('''CREATE TRIGGER IF NOT EXISTS collection_checkpoint_delete AFTER DELETE ON collection_tasks
+        BEGIN DELETE FROM collection_retry_checkpoint WHERE task=OLD.id; END''')
     task_columns = {row[1] for row in conn.execute('PRAGMA table_info(collection_tasks)')}
+    if 'comment_limit' not in task_columns:
+        conn.execute('ALTER TABLE collection_tasks ADD COLUMN comment_limit INTEGER NOT NULL DEFAULT 20 CHECK(comment_limit BETWEEN 0 AND 20)')
+    if 'signal_lane' not in task_columns:
+        conn.execute("ALTER TABLE collection_tasks ADD COLUMN signal_lane TEXT NOT NULL DEFAULT 'trend' CHECK(signal_lane IN ('peer','scene','trend','own'))")
+        conn.execute("UPDATE collection_tasks SET signal_lane='peer' WHERE mode='account'")
     for name, definition in [('collector_label', "TEXT NOT NULL DEFAULT ''"), ('minutes', 'INTEGER NOT NULL DEFAULT 0'), ('due', 'REAL NOT NULL DEFAULT 0'),
+                             ('owner_pid', 'INTEGER'), ('owner_started', 'REAL'), ('resume_status', 'TEXT'),
                              ('lease_until', 'REAL NOT NULL DEFAULT 0'), ('last_run_id', 'INTEGER'), ('current_partial', 'INTEGER'), ('last_error', "TEXT NOT NULL DEFAULT ''")]:
         if name not in task_columns:
             conn.execute(f'ALTER TABLE collection_tasks ADD COLUMN {name} {definition}')
+    owners = conn.execute("SELECT id,owner_pid,owner_started,resume_status FROM collection_tasks WHERE status='reading' AND owner_pid IS NOT NULL").fetchall()
+    for task_id, pid, started, resume in owners:
+        try:
+            process = psutil.Process(pid)
+            if process.create_time() == started and process.status() != psutil.STATUS_ZOMBIE:
+                continue
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied:
+            continue
+        conn.execute("UPDATE collection_tasks SET status=?,lease_until=0,owner_pid=NULL,owner_started=NULL,last_error=? WHERE id=?",
+                     (resume, '工作台上次中断，可继续本轮采集或解析', task_id))
+
+
+def default_signal_lane(mode):
+    return 'peer' if mode == 'account' else 'trend'
 
 
 def insert_task(conn, project, form):
     query, url = target(form)
-    return conn.execute('''INSERT INTO collection_tasks(project_id,platform,mode,query,url,"limit",minutes,due,collector_label)
-        VALUES(?,?,?,?,?,?,?,?,?)''', (project, form.platform, form.mode, query, url, form.limit,
-        form.minutes, time.time() + form.minutes * 60, form.collector_label or '')).lastrowid
+    return conn.execute('''INSERT INTO collection_tasks(project_id,platform,mode,query,url,"limit",comment_limit,minutes,due,collector_label,signal_lane)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (project, form.platform, form.mode, query, url, form.limit,form.comment_limit,
+        form.minutes, time.time() + form.minutes * 60, form.collector_label or '', form.signal_lane or default_signal_lane(form.mode))).lastrowid
 
 
 def public(row):
-    value = {key: row[key] for key in row.keys() if key not in ('receipt', 'signature')}
+    value = {key: row[key] for key in row.keys() if key not in ('receipt', 'signature', 'owner_pid', 'owner_started', 'resume_status')}
     receipt = json.loads(row['receipt']) if row['receipt'] else {}
     value['run_id'] = receipt.get('run_id')
     value['batch_partial'] = row['current_partial'] if receipt and row['current_partial'] is not None else receipt.get('batch_partial')
@@ -235,11 +310,11 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
     import content_image_store
     content_image_store.mount(app, database, project_settings)
 
-    def process_content(task, rows):
+    def process_content(task, rows, **options):
         import content_pipeline
         cache = content_image_store.ImageCache(database, task['project_id'])
         return content_pipeline.process(task['platform'], rows,
-            task['query'] if task['mode'] == 'topic' else '', media_cache=cache)
+            task['query'] if task['mode'] == 'topic' else '', media_cache=cache, **options)
 
     def lookup(conn, project, source):
         row = conn.execute('SELECT * FROM collection_tasks WHERE project_id=? AND id=?',
@@ -270,6 +345,8 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
         with database() as conn:
             payload, raw = material(conn, project, run_id, material_id)
             report = media_report(raw)
+            if payload['config'].get('format') == 'platform':
+                report['comments'] = comment_feedback(raw,payload['config']['platform'])
             task_id = payload['config'].get('collection_task_id')
             task = conn.execute('SELECT id,last_run_id FROM collection_tasks WHERE project_id=? AND id=?', (project,task_id)).fetchone()
             if task:
@@ -364,6 +441,52 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
         with database() as conn:
             return public(lookup(conn, project, source))
 
+    @app.get(route + '/{source}/authors')
+    def discover_authors(project: Identifier, source: Identifier):
+        with database() as conn:
+            conn.execute('BEGIN')
+            task = lookup(conn, project, source)
+            if task['mode'] != 'topic':
+                raise HTTPException(422, '只有话题任务可以发现候选作者')
+            platform = task['platform']
+            watched = {row['query'].lower(): row['id'] for row in conn.execute(
+                "SELECT id,query FROM collection_tasks WHERE project_id=? AND platform=? AND mode='account' ORDER BY id",
+                (project, platform))}
+            works = conn.execute('''SELECT material.value ->> '$.raw.external_id' AS post_id,
+                material.value ->> '$.raw.author' AS author, material.value ->> '$.raw.url' AS url,
+                material.value ->> '$.title' AS title FROM runs, json_each(runs.payload,'$.materials') AS material
+                WHERE runs.project_id=? AND json_extract(runs.payload,'$.config.collection_task_id')=?
+                AND json_extract(runs.payload,'$.config.format')='platform'
+                AND json_extract(runs.payload,'$.config.platform')=? ORDER BY runs.id DESC''',
+                (project, source, platform))
+            seen, authors = set(), {}
+            for work in works:
+                post_id = work['post_id']
+                if not post_id or post_id in seen:
+                    continue
+                try:
+                    path = checked_path(work['url'] or '', HOSTS[platform])
+                except HTTPException:
+                    continue
+                match = re.fullmatch(POST[platform], path)
+                if not match or match[1] != post_id:
+                    continue
+                seen.add(post_id)
+                handle = path.split('/')[1].lstrip('@') if platform in ('x', 'tiktok') else ''
+                if handle.lower() in RESERVED.get(platform, ()) or handle in ('.', '..'):
+                    handle = ''
+                author = (work['author'] or '').strip() or handle
+                if not author:
+                    continue
+                key = (bool(handle), handle.lower() if handle else author)
+                if key not in authors:
+                    authors[key] = dict(author=author, query=handle, count=0, title=work['title'],
+                                        url='https://' + HOSTS[platform] + path,
+                                        task_id=watched.get(handle.lower()) if handle else None)
+                authors[key]['count'] += 1
+            ranked = sorted(authors.values(), key=lambda item: -item['count'])
+            return {'authors': ranked[:20], 'total': len(ranked)}
+
     @app.put(route + '/{source}')
     def update(project: Identifier, source: Identifier, form: TaskSettings):
         import time
@@ -374,12 +497,16 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             if task['lease_until'] > now:
                 raise HTTPException(409, '该任务正在处理，请完成后再修改')
             label = (form.collector_label or '') if 'collector_label' in form.model_fields_set else task['collector_label']
-            if (task['limit'], task['minutes'], task['collector_label']) != (form.limit, form.minutes, label):
+            lane = task['signal_lane']
+            if 'signal_lane' in form.model_fields_set:
+                lane = form.signal_lane or default_signal_lane(task['mode'])
+            comment_limit = form.comment_limit if 'comment_limit' in form.model_fields_set else task['comment_limit']
+            if (task['limit'],task['comment_limit'],task['minutes'],task['collector_label'],task['signal_lane']) != (form.limit,comment_limit,form.minutes,label,lane):
                 due = task['due'] if task['minutes'] == form.minutes else now + form.minutes * 60
-                conn.execute('''UPDATE collection_tasks SET "limit"=?, minutes=?, due=?, status='ready',
+                conn.execute('''UPDATE collection_tasks SET "limit"=?, comment_limit=?, minutes=?, due=?, status='ready',
                     attempt_token=NULL, signature=NULL, receipt=NULL, last_error='', lease_until=0,
-                    collector_label=?, current_partial=NULL, last_run_id=? WHERE project_id=? AND id=?''',
-                    (form.limit, form.minutes, due, label, public(task)['last_run_id'], project, source))
+                    collector_label=?, signal_lane=?, current_partial=NULL, last_run_id=? WHERE project_id=? AND id=?''',
+                    (form.limit, comment_limit, form.minutes, due, label, lane, public(task)['last_run_id'], project, source))
             return public(lookup(conn, project, source))
 
     @app.delete(route + '/{source}')
@@ -389,7 +516,16 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                 raise HTTPException(404, '项目中找不到采集任务')
             return {'deleted': True}
 
-    def commit(project, source, token, items, expected, *, historical=False):
+    def save_checkpoint(project, source, token, origin, key, input_hash, item):
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            current = lookup(conn, project, source)
+            if current['attempt_token'] != token or current['status'] != 'reading':
+                raise HTTPException(409, '采集请求已过期')
+            conn.execute('INSERT OR REPLACE INTO collection_retry_checkpoint VALUES(?,?,?,?,?)',
+                         (source, origin, key, input_hash, json.dumps(item, ensure_ascii=False)))
+
+    def commit(project, source, token, items, expected, *, historical=False, retry_origins=None, input_hash=None):
         with database() as conn:
             conn.execute('BEGIN IMMEDIATE')
             task = lookup(conn, project, source)
@@ -398,6 +534,8 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             if not historical and len(items) > task['limit']:
                 raise HTTPException(422, '返回条数超出任务上限')
             records = [normalized(task['platform'], item) for item in items]
+            for record in records:
+                limit_comments(record,record.get('comment_limit',20) if historical else task['comment_limit'])
             signature = digest(records)
             if task['status'] == 'completed' and task['signature'] == signature:
                 return json.loads(task['receipt'])
@@ -405,8 +543,15 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                 raise HTTPException(409, '采集任务状态已变更')
             materials, hashes = [], {}
             updated = skipped_quality = 0
+            signal_count = 0
+            settings = project_settings(conn, project)
             for record in records:
                 key = record['external_id']
+                if record.get('reader_comments'):
+                    from reader_signals import ingest_comments
+                    original = {'id': 1, 'title': record['title'], 'body': record['body'] or record['title'], 'raw': record}
+                    if not clean or clean([original], settings)[0]['reason'] == '保留':
+                        signal_count += ingest_comments(conn, project, task['signal_lane'], record)
                 from collection_depth import LEVELS
                 depth_rank = LEVELS[record['content_level']]
                 from content_media import media_fingerprint
@@ -435,10 +580,12 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             run_id = None
             if materials:
                 run = insert_run(conn, name, config, materials)
-                if clean and persist:
+                cleaning_job = dispatch_collected_run(conn, run, 'cleaning')
+                if not cleaning_job and clean and persist:
                     run['payload']['cleaned'] = clean(materials, run['payload']['config'])
                     run['stage'] = 2
                     persist(conn, run)
+                    dispatch_collected_run(conn, run, 'analysis')
                 run_id = run['id']
             added, duplicates = len(materials) - updated, len(records) - len(materials)
             depth_counts = {label: sum(r['content_level'] == label for r in records)
@@ -452,6 +599,32 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                       'batch_partial': sum(item['raw']['processing_status'] == 'partial' for item in materials),
                       'processing_counts': processing_counts, 'depth_counts': depth_counts,
                       'run_id': run_id, 'message': f'读取 {len(records)} · 新增 {added} · 更新 {updated} · 重复 {duplicates - skipped_quality} · 低质量跳过 {skipped_quality} · {depth_message} · 回传已解析 {processing_counts["complete"]} · 回传部分完成 {processing_counts["partial"]}'}
+            from content_pipeline import media_report
+            result['reader_signals_added'] = signal_count
+            result['comment_feedback'] = [dict(external_id=record['external_id'],title=record['title'] or record['external_id'],
+                **comment_feedback(record,task['platform'])) for record in {r['external_id']:r for r in records}.values()]
+            result['message'] += f' · 实收评论 {sum(row["count"] for row in result["comment_feedback"])} 条'
+            if signal_count:
+                result['message'] += f' · 新增读者原话 {signal_count} 条'
+            coverage = {}
+            for record in records:
+                for part, available in media_report(record)['parts'].items():
+                    counts = coverage.setdefault(part, {'available': 0, 'total': 0})
+                    counts['total'] += 1
+                    counts['available'] += int(available)
+            result['coverage'] = coverage
+            if input_hash:
+                result['input_hash'] = input_hash
+            conn.execute('DELETE FROM collection_retry_checkpoint WHERE task=?', (source,))
+            if historical:
+                pending = dict(retry_origins or {})
+                for material in materials:
+                    key = material['raw']['external_id']
+                    if material['raw']['processing_status'] == 'complete':
+                        pending.pop(key, None)
+                    else:
+                        pending[key] = run_id
+                result['retry_origins'] = pending
             conn.execute('INSERT INTO batches(project_id,run_id,name,received,added,updated,duplicates) VALUES(?,?,?,?,?,?,?)',
                          (project, run_id, name, len(records), added, updated, duplicates))
             conn.execute("UPDATE collection_tasks SET status='completed',signature=?,receipt=?,current_partial=NULL,lease_until=0,last_error='',last_run_id=COALESCE(?,last_run_id) WHERE id=?",
@@ -466,20 +639,39 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             task = lookup(conn, project, source)
             if task['attempt_token'] != form.attempt_token:
                 raise HTTPException(409, '采集请求已过期')
-            if task['status'] == 'completed' and task['receipt']:
-                return json.loads(task['receipt'])
-            if task['status'] != 'browser':
-                raise HTTPException(409, '采集任务状态已变更')
             if task['collector_label'] and not form.collector_confirmed:
                 raise HTTPException(422, '请先确认任务指定的采集账号标签')
             records = [normalized(task['platform'], item) for item in form.items]
+            input_hash = digest(records)
+            if task['status'] == 'completed' and task['receipt']:
+                receipt = json.loads(task['receipt'])
+                if receipt.get('input_hash') != input_hash:
+                    raise HTTPException(409, '本次任务已结束，无法核对相同提交，请重新发起采集')
+                return receipt
+            if task['status'] != 'browser':
+                raise HTTPException(409, '采集任务状态已变更')
             if len(records) > task['limit']:
                 raise HTTPException(422, '返回条数超出任务上限')
-            import time
-            conn.execute("UPDATE collection_tasks SET status='reading',lease_until=? WHERE id=?", (time.time()+1800, source))
+            for record in records:
+                limit_comments(record,task['comment_limit'])
+            by_key = {record['external_id']: digest(record) for record in records}
+            if len(by_key) != len(records) and any(by_key[r['external_id']] != digest(r) for r in records):
+                raise HTTPException(422, '同一作品在本批次中有多份不同内容')
+            cached = {row['external_id']: json.loads(row['result']) for row in conn.execute(
+                'SELECT * FROM collection_retry_checkpoint WHERE task=? AND origin=0', (source,))
+                if by_key.get(row['external_id']) == row['input_hash']}
+            owner = psutil.Process()
+            conn.execute("UPDATE collection_tasks SET status='reading',lease_until=?,owner_pid=?,owner_started=?,resume_status='browser' WHERE id=?",
+                         (time.time()+1800, owner.pid, owner.create_time(), source))
         try:
-            enriched = process_content(task, records)
-            return commit(project, source, form.attempt_token, [Item.model_validate(row) for row in enriched], 'reading')
+            def checkpoint(item):
+                key = item['external_id']
+                save_checkpoint(project, source, form.attempt_token, 0, key, by_key[key], item)
+            pending = [record for record in records if record['external_id'] not in cached]
+            processed = iter(process_content(task, pending, checkpoint=checkpoint))
+            enriched = [cached[r['external_id']] if r['external_id'] in cached else next(processed) for r in records]
+            return commit(project, source, form.attempt_token, [Item.model_validate(row) for row in enriched],
+                          'reading', input_hash=input_hash)
         except Exception as exc:
             with database() as conn:
                 conn.execute("UPDATE collection_tasks SET status='browser',lease_until=0,last_error='内容处理未完成，可再次提交' WHERE id=? AND attempt_token=? AND status='reading'", (source,form.attempt_token))
@@ -500,12 +692,42 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                                    (task['last_run_id'], project)).fetchone()
             if not run_row:
                 raise HTTPException(404, '暂无可继续解析的素材，请先采集')
-            rows = [m['raw'] for m in json.loads(run_row['payload']).get('materials', []) if m.get('raw')]
-            conn.execute("UPDATE collection_tasks SET status='reading',attempt_token=?,lease_until=? WHERE id=?",
-                         (token, time.time() + 1800, source))
+            from content_pipeline import DEFERRED
+            previous = json.loads(task['receipt'] or '{}')
+            origins = previous.get('retry_origins')
+            if origins is None:
+                origins = {m['raw']['external_id']: task['last_run_id'] for m in json.loads(run_row['payload']).get('materials', [])
+                           if m.get('raw') and m['raw'].get('processing_status') != 'complete'}
+            rows = []
+            for origin in dict.fromkeys(origins.values()):
+                saved = conn.execute('SELECT payload FROM runs WHERE id=? AND project_id=?', (origin, project)).fetchone()
+                for material in json.loads(saved['payload'])['materials'] if saved else []:
+                    raw = material.get('raw') or {}
+                    if origins.get(raw.get('external_id')) == origin and raw.get('processing_status') != 'complete':
+                        rows.append(raw)
+            if not rows:
+                latest = [m['raw'] for m in json.loads(run_row['payload']).get('materials', []) if m.get('raw')]
+                return {'added': 0, 'updated': 0, 'duplicates': len(latest), 'batch_partial': 0,
+                        'run_id': task['last_run_id'], 'message': '上一批素材已完成，无需再次解析'}
+            order = {key: index for index, key in enumerate(origins)}
+            rows.sort(key=lambda raw: (DEFERRED not in raw.get('processing_missing', []), order[raw['external_id']]))
+            inputs = {raw['external_id']: digest(raw) for raw in rows}
+            cached = {row['external_id']: json.loads(row['result']) for row in conn.execute(
+                'SELECT * FROM collection_retry_checkpoint WHERE task=?', (source,))
+                if origins.get(row['external_id']) == row['origin'] and inputs.get(row['external_id']) == row['input_hash']}
+            owner = psutil.Process()
+            conn.execute("UPDATE collection_tasks SET status='reading',attempt_token=?,lease_until=?,owner_pid=?,owner_started=?,resume_status='failed' WHERE id=?",
+                         (token, time.time() + 1800, owner.pid, owner.create_time(), source))
         try:
-            rows = process_content(task, rows)
-            return commit(project, source, token, [Item.model_validate(row) for row in rows], 'reading', historical=True)
+            def checkpoint(item):
+                key = item['external_id']
+                save_checkpoint(project, source, token, origins[key], key, inputs[key], item)
+            pending = [raw for raw in rows if raw['external_id'] not in cached]
+            processed = process_content(task, pending, checkpoint=checkpoint) if pending else []
+            records = [*cached.values(), *processed]
+            next_origins = {row['external_id']: origins[row['external_id']] for row in sorted(records,
+                            key=lambda item: DEFERRED not in item.get('processing_missing', []))}
+            return commit(project, source, token, [Item.model_validate(row) for row in records], 'reading', historical=True, retry_origins=next_origins)
         except Exception as exc:
             with database() as conn:
                 conn.execute("UPDATE collection_tasks SET status='failed',lease_until=0,last_error='继续解析失败，原素材已保留' WHERE id=? AND attempt_token=?", (source, token))

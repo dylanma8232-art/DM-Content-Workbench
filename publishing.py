@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import PureWindowsPath
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -22,6 +22,8 @@ PLATFORMS = [
     {"id": "tiktok", "name": "TikTok", "url": "https://www.tiktok.com/tiktokstudio/upload"},
     {"id": "x", "name": "X", "url": "https://x.com/compose/post"},
 ]
+for platform in PLATFORMS:
+    platform['assisted_fill'] = platform['id'] in {'bilibili', 'xiaohongshu'}
 PLATFORM_IDS = {platform['id'] for platform in PLATFORMS}
 Identifier = Annotated[int, Path(ge=1, le=2**63 - 1)]
 OptionalSource = Annotated[int | None, Form(ge=1, le=2**63 - 1)]
@@ -42,6 +44,24 @@ def initialize(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS publication_metrics (
         target_id INTEGER NOT NULL, sampled TEXT NOT NULL, views INTEGER NOT NULL,
         engagements INTEGER NOT NULL, source TEXT NOT NULL, PRIMARY KEY(target_id,sampled))''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS publication_reviews (
+        target_id INTEGER PRIMARY KEY, published_at TEXT, decision TEXT, note TEXT, reviewed_at TEXT)''')
+
+
+def editorial_reviews(conn, run):
+    params = [run['project_id']]
+    condition = ''
+    if run['stage'] != 3:
+        condition = '''AND p.run_id IN (WITH RECURSIVE family(id) AS (
+            SELECT ? UNION SELECT v.variant_id FROM variant_requests v JOIN family ON family.id=v.source_id
+            UNION SELECT v.source_id FROM variant_requests v JOIN family ON family.id=v.variant_id)
+            SELECT id FROM family)'''
+        params.append(run['id'])
+    rows = conn.execute(f'''SELECT p.title,p.version,t.platform,t.account,t.url,r.decision,r.note,r.reviewed_at
+        FROM publication_reviews r JOIN publishing_targets t ON t.id=r.target_id
+        JOIN publishing_posts p ON p.id=t.post_id WHERE p.project_id=? AND r.decision IS NOT NULL
+        {condition} ORDER BY r.reviewed_at DESC LIMIT 20''', params)
+    return [dict(row) for row in rows]
 
 
 def load_posts(conn, project, post_id=None, *, ids=None):
@@ -56,7 +76,9 @@ def load_posts(conn, project, post_id=None, *, ids=None):
         condition += ' AND p.id=?'
         params += (post_id,)
     posts = {row['id']: dict(row, assets=[], targets=[]) for row in conn.execute(
-        f'SELECT id,title,body,run_id,version FROM publishing_posts p WHERE {condition} ORDER BY id DESC', params)}
+        f'''SELECT p.id,p.title,p.body,p.run_id,p.version,json_extract(r.payload,'$.topic.brief') AS brief
+            FROM publishing_posts p LEFT JOIN runs r ON r.id=p.run_id AND r.project_id=p.project_id
+            WHERE {condition} ORDER BY p.id DESC''', params)}
     for key, columns in [('assets', 'c.id,c.name'), ('targets', 'c.id,c.platform,c.account,c.status,c.url')]:
         for row in conn.execute(f'''SELECT c.post_id,{columns} FROM publishing_{key} c
                 JOIN publishing_posts p ON p.id=c.post_id WHERE {condition} ORDER BY c.id''', params):
@@ -67,8 +89,31 @@ def load_posts(conn, project, post_id=None, *, ids=None):
             JOIN publishing_posts p ON p.id=t.post_id WHERE {condition} ORDER BY m.sampled''', params):
         measurements.setdefault(row['target_id'], []).append(dict(row))
     for post in posts.values():
+        post['brief'] = json.loads(post['brief'] or '{}')
         for target in post['targets']:
             target['metrics'] = measurements.get(target['id'], [])
+            review = conn.execute('SELECT * FROM publication_reviews WHERE target_id=?', (target['id'],)).fetchone()
+            if not review:
+                continue
+            target['review'] = dict(review)
+            published = datetime.fromisoformat(review['published_at']) if review['published_at'] else None
+            if not published:
+                continue
+            ages = [(datetime.fromisoformat(m['sampled'])-published).total_seconds()/3600 for m in target['metrics']]
+            target['due_windows'] = [hours for hours in (24,168) if datetime.now(UTC)>=published+timedelta(hours=hours)
+                                     and not any(hours <= age <= hours*1.25 for age in ages)]
+            if ages and ages[-1] > 0:
+                age = ages[-1]*3600
+                target['comparison'] = dict(conn.execute('''WITH samples AS (
+                    SELECT m.views,m.engagements,row_number() OVER (PARTITION BY m.target_id ORDER BY
+                    abs((unixepoch(m.sampled)-unixepoch(r.published_at))-?)) AS pos
+                    FROM publication_metrics m JOIN publication_reviews r ON r.target_id=m.target_id
+                    JOIN publishing_targets t ON t.id=m.target_id JOIN publishing_posts p ON p.id=t.post_id
+                    WHERE p.project_id=? AND t.platform=? AND t.account=? AND t.id<>? AND r.published_at<?
+                    AND unixepoch(m.sampled)-unixepoch(r.published_at) BETWEEN ? AND ?)
+                    SELECT count(*) AS works,round(avg(views)) AS views,round(avg(engagements)) AS engagements
+                    FROM samples WHERE pos=1''',(age,project,target['platform'],target['account'],target['id'],
+                    review['published_at'],age*.8,age*1.2)).fetchone())
     return list(posts.values())
 
 
@@ -115,6 +160,7 @@ def check_source(conn, project, run_id, version, title, body):
 
 
 class Confirmation(BaseModel):
+    published_at: datetime | None = None
     status: Literal['published', 'failed', 'pending']
     url: str = Field(default='', max_length=2083)
 
@@ -124,6 +170,11 @@ class Measurement(BaseModel):
     views: int = Field(ge=0, le=10**12)
     engagements: int = Field(ge=0, le=10**12)
     source: str = Field(min_length=1, max_length=200)
+
+
+class EditorialReview(BaseModel):
+    decision: Literal['继续做','换角度','暂缓','样本不足']
+    note: str = Field(min_length=1,max_length=1000)
 
 
 def work_url(value):
@@ -226,6 +277,20 @@ def mount_publishing(app, database, project_settings):
                 'Content-Disposition': "attachment; filename*=UTF-8''" + quote(row['name'], safe=''),
                 'X-Content-Type-Options': 'nosniff'})
 
+    @app.put(base + '/targets/{id}/review')
+    def review(project: Identifier, id: Identifier, form: EditorialReview):
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            if not conn.execute('''SELECT 1 FROM publishing_targets t JOIN publishing_posts p ON t.post_id=p.id
+                WHERE t.id=? AND p.project_id=? AND t.status='published' ''',(id,project)).fetchone():
+                raise HTTPException(409,'请先确认本项目的作品已发布')
+            if not form.note.strip():
+                raise HTTPException(422,'请填写复盘依据')
+            conn.execute('''INSERT INTO publication_reviews(target_id,decision,note,reviewed_at) VALUES(?,?,?,?)
+                ON CONFLICT(target_id) DO UPDATE SET decision=excluded.decision,note=excluded.note,reviewed_at=excluded.reviewed_at''',
+                (id,form.decision,form.note.strip(),datetime.now(UTC).isoformat()))
+        return {'saved':True}
+
     @app.put(base + '/targets/{id}/metrics')
     def measure(project: Identifier, id: Identifier, form: Measurement):
         from datetime import UTC
@@ -250,5 +315,11 @@ def mount_publishing(app, database, project_settings):
                 raise HTTPException(404, '项目内找不到该发布目标')
             if row['status'] == 'published' and (form.status != 'published' or url != row['url']):
                 raise HTTPException(409, '该目标已确认发布')
+            if form.status == 'published' and form.published_at is not None:
+                if form.published_at.tzinfo is None or form.published_at > datetime.now(UTC):
+                    raise HTTPException(422,'实际发布时间须带时区且不能在未来')
+                conn.execute('''INSERT INTO publication_reviews(target_id,published_at) VALUES(?,?)
+                    ON CONFLICT(target_id) DO UPDATE SET published_at=coalesce(publication_reviews.published_at,excluded.published_at)''',
+                    (id,form.published_at.astimezone(UTC).isoformat()))
             conn.execute('UPDATE publishing_targets SET status=?,url=? WHERE id=?', (form.status, url, id))
             return {'id': id, 'platform': row['platform'], 'account': row['account'], 'status': form.status, 'url': url}

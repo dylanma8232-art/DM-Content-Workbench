@@ -13,6 +13,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+      - run: python tools/build_release.py
   container:
     runs-on: ubuntu-latest
     steps:
@@ -20,10 +21,15 @@ jobs:
       - run: docker compose up --build --wait
       - run: curl --fail http://127.0.0.1:8765/api/projects/1/overview
       - run: |
+          docker compose exec -T dm python -c "import json,urllib.request; data=json.load(urllib.request.urlopen('http://127.0.0.1:8765/api/projects/1/bots/admin')); assert {row['stage_id'] for row in data['bindings']}=={'collection','cleaning','analysis','topic'}"
+          docker compose exec -T dm python tools/model_stage_worker.py --help
+      - run: |
           curl --fail --json '{"name":"Persistence check"}' http://127.0.0.1:8765/api/setup
           docker compose down
           docker compose up --wait
           curl --fail -s http://127.0.0.1:8765/api/projects | python -c "import json,sys; assert any(row['name']=='Persistence check' for row in json.load(sys.stdin))"
+      - if: always()
+        run: docker compose down -v
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -36,6 +42,10 @@ jobs:
       - run: python tests/browser_acceptance.py
       - run: python tests/workflow_overview_browser.py
       - run: python -m unittest discover -s tests -p library_browser.py
+      - run: python -m unittest discover -s tests -p stage_bots_browser.py -v
+      - run: python -m unittest discover -s tests -p reader_signals_browser.py -v
+      - run: python -m unittest discover -s tests -p peer_report_browser.py -v
+      - run: python tools/publish-extension/test_reader_comments.py
       - run: python -m unittest discover -s tests -p collection_media_browser.py
       - run: python -m unittest discover -s tests -p publishing_browser.py
       - run: python -m unittest discover -s tests -p long_lists_browser.py
