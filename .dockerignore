@@ -2,6 +2,11 @@
 !requirements.txt
 !app.py
 !account_reporting.py
+!account_routes.py
+!source_routes.py
+!workbench_library.py
+!notion_delivery.py
+!notion_kb.py
 !reader_signals.py
 !peer_report.py
 !stage_bots.py
