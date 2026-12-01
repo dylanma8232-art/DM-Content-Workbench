@@ -1,8 +1,8 @@
 (() => {
-  let pendingRun=null, pending=new Map();
+  let pendingRun=null, pending=new Map(), savingRun=null;
   function mountCleaning(run, container) {
     if (run.stage!==2 || !run.payload.cleaned) return;
-    pendingRun=run.id; pending=new Map();
+    pendingRun=run.id; pending=new Map(); savingRun=null;
     const fold=element('details','','workFold');
     fold.id = 'currentCleaningReview';
     fold.append(element('summary','人工核对清洗结果 · 保留、剔除或恢复素材'));
@@ -66,17 +66,17 @@
     }
     async function persist(reviewed) {
       if((!changes.size && !reviewed) || saving)return;
-      saving=true;
+      saving=true; savingRun=run.id;
       for(const control of fold.querySelectorAll('input,select,button')) control.disabled=true;
       status.textContent='正在保存筛选结果…';
       try {
         const result=await api('/api/runs/'+run.id+'/cleaning','PUT',{revision:run.payload.cleaning_revision||0,decisions:Object.fromEntries(changes),reviewed});
-        changes.clear();
+        changes.clear(); savingRun=null;
         if (fold.isConnected && active === run && !byId('detail').hidden) {
           await show(result);notify('人工筛选已保存，可以继续分析。','ok');
         }
       }catch(error){
-        saving=false;only.disabled=false;reason.disabled=false;save.disabled=!changes.size;complete.disabled=false;render();status.textContent=error.message;
+        saving=false; savingRun=null; only.disabled=false;reason.disabled=false;save.disabled=!changes.size;complete.disabled=false;render();status.textContent=error.message;
       }
     }
     save.onclick=()=>persist(false);complete.onclick=()=>persist(true);
@@ -84,5 +84,5 @@
     reason.onchange=()=>{page=0;render();};
     controls.append(reasonLabel,onlyLabel,previous,next,save,complete);fold.append(controls,status,rows);container.append(fold);render();
   }
-  window.stageTools={mountCleaning,hasPending:run=>pendingRun===run&&pending.size>0};
+  window.stageTools={mountCleaning,hasPending:run=>savingRun===run||(pendingRun===run&&pending.size>0)};
 })();

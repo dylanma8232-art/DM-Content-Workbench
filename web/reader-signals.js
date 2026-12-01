@@ -595,7 +595,24 @@
           };
           body.append(pool);
         }
-        if (!data.shortlist.length) body.append(element('p', data.deferred?.length ? '当前没有待选题。可从暂存记录放回候选。' : '暂无待选题。可到采集管理记录读者原话，或从平台任务采集可见评论。'));
+        if (!data.shortlist.length) {
+          const emptyBox = element('div', '', 'actionBriefBox');
+          emptyBox.append(
+            element('p', data.deferred?.length ? '当前没有待选题。可从暂存记录放回候选。' : '暂无待选题。可到采集管理记录读者原话，或从平台任务采集可见评论。')
+          );
+          if (!data.deferred?.length) {
+            const quickBar = element('div', '', 'formActions');
+            const goLane = element('button', '1. 填写项目赛道方向', 'secondary');
+            goLane.type = 'button';
+            goLane.onclick = handle(() => openConfigSection('laneConfig'));
+            const goCollect = element('button', '2. 去采集管理添加四维任务', 'primary');
+            goCollect.type = 'button';
+            goCollect.onclick = () => byId('channelNav')?.click();
+            quickBar.append(goLane, goCollect);
+            emptyBox.append(quickBar);
+          }
+          body.append(emptyBox);
+        }
         if (data.deferred?.length) {
           const deferred = element('details');
           deferred.append(element('summary', '暂存记录（' + data.deferred.length + '）'));

@@ -1,4 +1,4 @@
-/* Optional Notion Database sync for collected works and shortlisted/locked topics. */
+/* Optional Notion Database sync + 1-click table creation + OAuth login. */
 (() => {
   'use strict';
 
@@ -6,6 +6,10 @@
   const form = byId('notionKbForm');
   const statusEl = byId('notionKbStatus');
   const statsEl = byId('notionKbStats');
+  const oauthBtn = byId('notionOauthBtn');
+  const bootstrapBtn = byId('notionBootstrapBtn');
+  const parentInput = byId('notionParentPage');
+  const singleDbCheck = byId('notionSingleDb');
   if (!section || !form) return;
 
   let loadRev = 0;
@@ -22,8 +26,10 @@
     f.auto_sync_topics.checked = Boolean(data.auto_sync_topics);
     f.token.value = '';
     f.token.placeholder = data.token_saved
-      ? '已保存集成密钥（留空保持不变，输入新密钥可替换）'
+      ? '已保存授权密钥（留空保持不变，输入新密钥可替换）'
       : '粘贴 Notion Internal Integration Secret（ntn_… 或 secret_…）';
+
+    if (oauthBtn) oauthBtn.hidden = !data.oauth_available;
 
     const configured = Boolean(data.materials_database || data.topics_database);
     for (const id of ['notionKbCheckBtn', 'notionKbSyncMatBtn', 'notionKbSyncTopBtn']) {
@@ -33,10 +39,10 @@
     if (statsEl) {
       statsEl.textContent = configured
         ? `当前项目累计已写入 Notion：采集记录 ${data.materials_synced || 0} 条 · 选题包 ${data.topics_synced || 0} 个`
-        : '可选功能：默认所有数据已保存在本机 SQLite（也可在「本机数据保存」切换任意硬盘文件夹）。若想把 Notion 当数据库，填写下方即可。';
+        : '可选功能：默认数据保存在本机 SQLite（也可在「本机数据保存」切换任意硬盘文件夹）。若想把 Notion 当数据库，可用下方「一键自动建表」或直接粘贴已有数据库链接。';
     }
     if (statusEl) {
-      statusEl.textContent = data.last_status || (configured ? '配置已保存，可点「检测并初始化字段」验证权限。' : '');
+      statusEl.textContent = data.last_status || (configured ? '配置已保存，可点「检测连接并补齐字段」验证权限。' : '');
     }
   }
 
@@ -49,6 +55,47 @@
     } catch (err) {
       if (statusEl && pid === projectId) statusEl.textContent = err.message;
     }
+  }
+
+  if (oauthBtn) {
+    oauthBtn.onclick = handle(async () => {
+      const res = await api(endpoint() + '/oauth/start');
+      window.open(res.authorize_url, 'dm_notion_oauth', 'width=640,height=740');
+    });
+    window.addEventListener('message', event => {
+      if (event.origin === location.origin && event.data?.type === 'dm-notion-oauth-ok') {
+        loadNotionKb();
+        notify('Notion 官方授权已连接！', 'ok');
+      }
+    });
+  }
+
+  if (bootstrapBtn && parentInput) {
+    bootstrapBtn.onclick = handle(async () => {
+      const parentPage = parentInput.value.trim();
+      if (!parentPage) {
+        parentInput.focus();
+        return notify('请先粘贴已授权给集成的 Notion 父页面链接');
+      }
+      const pid = projectId;
+      bootstrapBtn.disabled = true;
+      statusEl.textContent = '正在 Notion 页面下自动创建数据库与全部字段…';
+      try {
+        const res = await api(endpoint() + '/bootstrap', 'POST', {
+          parent_page: parentPage,
+          token: form.elements.token.value.trim() || null,
+          single_database: Boolean(singleDbCheck?.checked)
+        });
+        if (pid === projectId) {
+          parentInput.value = '';
+          renderState(res);
+          statusEl.textContent = res.message;
+          notify(res.message, 'ok');
+        }
+      } finally {
+        bootstrapBtn.disabled = false;
+      }
+    });
   }
 
   form.onsubmit = handle(async () => {

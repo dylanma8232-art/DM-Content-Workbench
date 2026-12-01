@@ -132,3 +132,55 @@ class NotionKbTests(WorkbenchFixture):
         types_written = [p['properties']['数据类型']['select']['name'] for p in created_pages]
         self.assertIn('采集作品', types_written)
         self.assertIn('已锁选题', types_written)
+
+    def test_one_click_bootstrap_databases_and_oauth_flow(self):
+        import os
+        from urllib.parse import parse_qs, urlsplit
+
+        base = '/api/projects/1/notion-kb'
+        orig_request = httpx.Client.request
+        created_dbs = []
+
+        def fake_http(self_http, method, url, *args, **kwargs):
+            url_s = str(url)
+            if 'api.notion.com' not in url_s:
+                return orig_request(self_http, method, url, *args, **kwargs)
+            payload = kwargs.get('json') or {}
+            req = httpx.Request(method, url_s)
+            if method == 'POST' and url_s.endswith('/oauth/token'):
+                return httpx.Response(200, json={'access_token': 'ntn_oauth_tok_999', 'workspace_name': '个人知识库'}, request=req)
+            if method == 'POST' and url_s.endswith('/databases'):
+                created_dbs.append(payload)
+                idx = len(created_dbs)
+                dbid = f'{idx:032d}'
+                return httpx.Response(200, json={'id': dbid, 'url': f'https://www.notion.so/{dbid}'}, request=req)
+            return httpx.Response(404, json={}, request=req)
+
+        with (
+            patch.dict(os.environ, {'DM_NOTION_OAUTH_CLIENT_ID': 'cid_1', 'DM_NOTION_OAUTH_CLIENT_SECRET': 'csec_1'}),
+            patch.object(httpx.Client, 'request', new=fake_http),
+        ):
+            state_info = self.client.get(base).json()
+            self.assertTrue(state_info['oauth_available'])
+
+            start = self.client.get(base + '/oauth/start').json()
+            qs = parse_qs(urlsplit(start['authorize_url']).query)
+            cb = self.client.get(f"/api/notion-kb/oauth/callback?code=auth_code_1&state={qs['state'][0]}")
+            self.assertEqual(cb.status_code, 200)
+            self.assertTrue(self.client.get(base).json()['token_saved'])
+
+            boot = self.client.post(
+                base + '/bootstrap',
+                json={'parent_page': 'https://www.notion.so/My-Page-aaaabbbbccccddddeeeeffff00001111'},
+            )
+            boot.raise_for_status()
+            bdata = boot.json()
+            self.assertEqual(len(created_dbs), 2)
+            self.assertTrue(bdata['auto_sync_materials'])
+            self.assertTrue(bdata['auto_sync_topics'])
+            self.assertIn('00000000000000000000000000000001', bdata['materials_database'])
+            self.assertIn('00000000000000000000000000000002', bdata['topics_database'])
+            for db_payload in created_dbs:
+                self.assertIn('数据类型', db_payload['properties'])
+                self.assertIn('采集维度', db_payload['properties'])
+                self.assertIn('收录日期', db_payload['properties'])

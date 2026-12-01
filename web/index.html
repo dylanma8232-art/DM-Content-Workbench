@@ -577,11 +577,21 @@
       </section>
       <section id="notionKbPanel" class="workCard">
         <div class="ph"><h2>Notion 知识库同步（把采集数据与选题直接存入 Notion）</h2><small>完全可选 · 默认存本机</small></div>
-        <p id="notionKbStats" class="fieldHelp">可选功能：默认数据保存在本机（或你指定的任意本地文件夹）。若你想把 Notion 当成采集与选题数据库，在 Notion 数据库右上角「… → Connections」授权你的集成后粘贴链接即可，支持填同一个或两个独立数据库。</p>
+        <p id="notionKbStats" class="fieldHelp">可选功能：默认数据保存在本机（或你指定的任意本地文件夹）。若想把 Notion 当数据库，可用「一键在 Notion 自动建表」或直接粘贴已有数据库链接。</p>
+        <div class="formActions"><button type="button" id="notionOauthBtn" class="secondary" hidden>通过 Notion 官方 OAuth 一键弹窗授权</button></div>
         <form id="notionKbForm">
-          <label>Notion 集成密钥（Internal Integration Secret）
+          <label>Notion 集成密钥（Internal Integration Secret，若已用 OAuth 授权可留空）
             <input type="password" name="token" autocomplete="new-password" maxlength="4096" placeholder="粘贴 ntn_… 或 secret_… 密钥">
           </label>
+          <details class="operatorDetails">
+            <summary>没有现成表？在 Notion 页面下一键自动创建「采集库 + 选题库」（连表带字段全建好）</summary>
+            <p class="fieldHelp">在 Notion 随便打开一个普通页面，点右上角「… → Connections」添加你的集成，把该页面链接粘在下方，工作台会自动在里面建好整张数据库与全部 8 个标准字段并自动绑定。</p>
+            <label>已授权的 Notion 父页面链接或 32 位 ID
+              <input id="notionParentPage" maxlength="2048" placeholder="https://www.notion.so/…（粘贴普通页面链接，自动在其下建表）">
+            </label>
+            <label><input type="checkbox" id="notionSingleDb"> 合并创建为同一张总表（不勾选则分别创建《四维采集素材库》与《每日选题库》两张表）</label>
+            <div class="formActions"><button type="button" id="notionBootstrapBtn" class="secondary">一键在 Notion 创建数据库并绑定</button></div>
+          </details>
           <div class="pair">
             <label>采集素材库 · Notion 数据库链接或 32 位 ID（选填）
               <input name="materials_database" maxlength="2048" placeholder="https://www.notion.so/…（每次采集的图文/视频解析与评论写入此处）">
@@ -804,9 +814,9 @@
   <script src="/collection-tasks.js?v=20261201-mt3"></script>
   <script src="/processing-settings.js?v=20261128-r1"></script>
   <script src="/online-libraries.js?v=20261128-r1"></script>
-  <script src="/notion-kb.js?v=20261201-mt3"></script>
+  <script src="/notion-kb.js?v=20261201-mt4"></script>
   <script src="/workflow-settings.js?v=20261201-mt2"></script>
-  <script src="/stage-tools.js?v=20261128-r1"></script>
+  <script src="/stage-tools.js?v=20261201-mt4"></script>
   <script src="/service-credentials.js?v=20261127-ux1"></script>
   <script src="/draft-archive.js?v=20261128-r1"></script>
   <script src="/source-workspace.js?v=20261128-r1"></script>
@@ -814,10 +824,10 @@
   <script src="/configuration-center.js?v=20261201-mt3"></script>
   <script src="/date-picker.js?v=20261127-ui6"></script>
   <script src="/select-control.js?v=20261127-ui6"></script>
-  <script src="/reader-signals.js?v=20261201-mt3"></script>
+  <script src="/reader-signals.js?v=20261201-mt4"></script>
   <script src="/peer-report.js?v=1"></script>
   <script src="/library.js?v=20261201-up2"></script>
   <script src="/publishing.js?v=20261201-mt1"></script>
-  <script src="/workbench-ux.js?v=20261201-up2"></script>
+  <script src="/workbench-ux.js?v=20261201-mt4"></script>
 </body>
 </html>

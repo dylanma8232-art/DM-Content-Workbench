@@ -6,23 +6,29 @@ When a creator optionally configures Notion Database IDs/URLs here, collected wo
 handoff packs) are written directly as structured Notion Database rows + readable blocks.
 """
 
+import base64
 import hashlib
+import html
 import json
 import logging
 import os
 import re
+import secrets
 import threading
+import time
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
-from fastapi import HTTPException
+from fastapi import HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 import reader_signals
 
 NOTION_API = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
+_OAUTH_STATES: dict[str, tuple[int, str, float]] = {}
 PLATFORM_NAMES = {
     "xiaohongshu": "小红书",
     "bilibili": "B站",
@@ -41,6 +47,33 @@ class NotionKbForm(BaseModel):
     topics_database: str = Field(default="", max_length=2048)
     auto_sync_materials: bool = False
     auto_sync_topics: bool = False
+
+
+class NotionBootstrapForm(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    parent_page: str = Field(min_length=1, max_length=2048)
+    token: str | None = Field(default=None, max_length=4096)
+    single_database: bool = False
+
+
+STANDARD_PROPERTIES = {
+    "数据类型": {"select": {"options": [{"name": "采集作品"}, {"name": "精选选题"}, {"name": "已锁选题"}]}},
+    "采集维度": {
+        "select": {
+            "options": [
+                {"name": "同赛道对标账号"},
+                {"name": "站内热议话题"},
+                {"name": "本号读者提问"},
+                {"name": "领域实用素材"},
+            ]
+        }
+    },
+    "来源平台": {"select": {}},
+    "原帖链接": {"url": {}},
+    "赛道与栏目": {"rich_text": {}},
+    "可见热度": {"rich_text": {}},
+    "收录日期": {"date": {}},
+}
 
 
 def initialize(conn):
@@ -121,12 +154,17 @@ def _public_state(conn, project_id: int) -> dict:
             (project_id,),
         )
     ]
+    oauth_ready = bool(
+        os.environ.get("DM_NOTION_OAUTH_CLIENT_ID", "").strip()
+        and os.environ.get("DM_NOTION_OAUTH_CLIENT_SECRET", "").strip()
+    )
     return {
         "materials_database": row["materials_database"] if row else "",
         "topics_database": row["topics_database"] if row else "",
         "auto_sync_materials": bool(row and row["auto_sync_materials"]),
         "auto_sync_topics": bool(row and row["auto_sync_topics"]),
         "token_saved": bool(token),
+        "oauth_available": oauth_ready,
         "materials_synced": mat_count,
         "topics_synced": top_count,
         "last_status": row["last_status"] if row else "",
@@ -230,25 +268,7 @@ class NotionClient:
         if not title_prop:
             raise HTTPException(422, "目标 Notion 数据库缺少标题列")
 
-        desired = {
-            "数据类型": {"select": {"options": [{"name": "采集作品"}, {"name": "精选选题"}, {"name": "已锁选题"}]}},
-            "采集维度": {
-                "select": {
-                    "options": [
-                        {"name": "同赛道对标账号"},
-                        {"name": "站内热议话题"},
-                        {"name": "本号读者提问"},
-                        {"name": "领域实用素材"},
-                    ]
-                }
-            },
-            "来源平台": {"select": {}},
-            "原帖链接": {"url": {}},
-            "赛道与栏目": {"rich_text": {}},
-            "可见热度": {"rich_text": {}},
-            "收录日期": {"date": {}},
-        }
-        missing = {k: v for k, v in desired.items() if k not in props}
+        missing = {k: v for k, v in STANDARD_PROPERTIES.items() if k not in props}
         if missing:
             patched = self.request("PATCH", f"databases/{db_id}", payload={"properties": missing}, allow_error=True)
             if patched and isinstance(patched.get("properties"), dict):
@@ -256,6 +276,22 @@ class NotionClient:
 
         db_title = "".join(t.get("plain_text", "") for t in (schema.get("title") or [])) or db_id[:8]
         return {"id": db_id, "title": db_title, "title_prop": title_prop, "properties": props}
+
+    def create_database_under_page(self, parent_page_raw: str, db_title: str, emoji: str = "📚") -> dict:
+        page_id = parse_database_id(parent_page_raw)
+        created = self.request(
+            "POST",
+            "databases",
+            payload={
+                "parent": {"type": "page_id", "page_id": page_id},
+                "icon": {"type": "emoji", "emoji": emoji},
+                "title": [{"type": "text", "text": {"content": db_title[:100]}}],
+                "properties": {"名称": {"title": {}}, **STANDARD_PROPERTIES},
+            },
+        )
+        db_id = str(created.get("id") or "").replace("-", "").lower()
+        db_url = str(created.get("url") or f"https://www.notion.so/{db_id}")
+        return {"id": db_id, "url": db_url, "title": db_title}
 
     def create_page(self, db_meta: dict, title: str, meta_fields: dict, blocks: list[dict]) -> tuple[str, str]:
         props_schema = db_meta["properties"]
@@ -691,3 +727,128 @@ def mount(app, database, project_settings):
         with database() as conn:
             settings = project_settings(conn, project)
         return sync_project_topics(database, project, settings, only_locked=False)
+
+    @app.post(base + "/bootstrap")
+    def bootstrap_databases(project: int, form: NotionBootstrapForm):
+        """One-click auto-create full Notion Database(s) + all columns under an authorized Notion Page."""
+        parse_database_id(form.parent_page)
+        with database() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            project_settings(conn, project)
+            initialize(conn)
+            proj_row = conn.execute("SELECT name FROM projects WHERE id=?", (project,)).fetchone()
+            proj_name = (proj_row["name"] if proj_row else f"项目{project}").strip()[:30]
+            if form.token and form.token.strip():
+                conn.execute(
+                    """INSERT INTO notion_kb_secrets(project_id, token) VALUES(?, ?)
+                       ON CONFLICT(project_id) DO UPDATE SET token=excluded.token""",
+                    (project, form.token.strip()),
+                )
+            token = _resolve_token(conn, project)
+
+        client = NotionClient(token)
+        try:
+            if form.single_database:
+                combined = client.create_database_under_page(form.parent_page, f"{proj_name} · 采集与每日选题知识库", "🗂️")
+                mat_url = top_url = combined["url"]
+                created_desc = f"《{combined['title']}》"
+            else:
+                mat_db = client.create_database_under_page(form.parent_page, f"{proj_name} · 四维采集素材库", "📥")
+                top_db = client.create_database_under_page(form.parent_page, f"{proj_name} · 每日选题与AI交接库", "🎯")
+                mat_url, top_url = mat_db["url"], top_db["url"]
+                created_desc = f"《{mat_db['title']}》与《{top_db['title']}》"
+        finally:
+            client.close()
+
+        msg = f"已在 Notion 页面下一键创建并绑定 {created_desc}（含全部 8 个标准字段），自动同步已开启"
+        with database() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """INSERT INTO notion_kb_settings(project_id, materials_database, topics_database, auto_sync_materials, auto_sync_topics, last_status, updated_at)
+                   VALUES(?, ?, ?, 1, 1, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(project_id) DO UPDATE SET
+                     materials_database=excluded.materials_database,
+                     topics_database=excluded.topics_database,
+                     auto_sync_materials=1,
+                     auto_sync_topics=1,
+                     last_status=excluded.last_status,
+                     updated_at=CURRENT_TIMESTAMP""",
+                (project, mat_url, top_url, f"{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')} · {msg}"),
+            )
+            state = _public_state(conn, project)
+        return {**state, "message": msg}
+
+    @app.get(base + "/oauth/start")
+    def start_oauth(project: int, request: Request):
+        client_id = os.environ.get("DM_NOTION_OAUTH_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("DM_NOTION_OAUTH_CLIENT_SECRET", "").strip()
+        if not client_id or not client_secret:
+            raise HTTPException(409, "尚未配置 DM_NOTION_OAUTH_CLIENT_ID 与 DM_NOTION_OAUTH_CLIENT_SECRET，可直接粘贴集成密钥连接")
+        with database() as conn:
+            project_settings(conn, project)
+        now = time.time()
+        for k, (_, _, exp) in list(_OAUTH_STATES.items()):
+            if exp < now:
+                _OAUTH_STATES.pop(k, None)
+        state_token = secrets.token_urlsafe(24)
+        redirect_uri = os.environ.get("DM_NOTION_OAUTH_REDIRECT_URI", "").strip() or (
+            f"{request.url.scheme}://{request.url.netloc}/api/notion-kb/oauth/callback"
+        )
+        _OAUTH_STATES[state_token] = (project, redirect_uri, now + 600)
+        authorize_url = "https://api.notion.com/v1/oauth/authorize?" + urlencode(
+            {
+                "client_id": client_id,
+                "response_type": "code",
+                "owner": "user",
+                "redirect_uri": redirect_uri,
+                "state": state_token,
+            }
+        )
+        return {"authorize_url": authorize_url}
+
+    @app.get("/api/notion-kb/oauth/callback")
+    def oauth_callback(code: str = Query(""), state: str = Query(""), error: str = Query("")):
+        if error:
+            return HTMLResponse(f"<!doctype html><meta charset='utf-8'><p>Notion 授权已取消：{html.escape(error)}</p>", status_code=400)
+        entry = _OAUTH_STATES.pop(state, None)
+        if not entry or entry[2] < time.time() or not code:
+            return HTMLResponse("<!doctype html><meta charset='utf-8'><p>授权会话已过期，请返回工作台重新发起连接。</p>", status_code=400)
+        project, redirect_uri, _ = entry
+        client_id = os.environ.get("DM_NOTION_OAUTH_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("DM_NOTION_OAUTH_CLIENT_SECRET", "").strip()
+        basic = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        try:
+            with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as http:
+                resp = http.post(
+                    f"{NOTION_API}/oauth/token",
+                    headers={"Authorization": f"Basic {basic}", "Content-Type": "application/json"},
+                    json={"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri},
+                )
+            if resp.status_code != 200:
+                return HTMLResponse("<!doctype html><meta charset='utf-8'><p>Notion 令牌交换未通过，请核对 OAuth 回调地址配置。</p>", status_code=502)
+            data = resp.json()
+        except Exception:
+            return HTMLResponse("<!doctype html><meta charset='utf-8'><p>连接 Notion OAuth 接口失败，请重试。</p>", status_code=502)
+
+        access_token = str(data.get("access_token") or "").strip()
+        workspace_name = str(data.get("workspace_name") or "Notion 工作区")
+        template_page = str(data.get("duplicated_template_id") or "").strip()
+        if not access_token:
+            return HTMLResponse("<!doctype html><meta charset='utf-8'><p>未收到有效的 Notion 访问令牌。</p>", status_code=502)
+
+        with database() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            initialize(conn)
+            conn.execute(
+                """INSERT INTO notion_kb_secrets(project_id, token) VALUES(?, ?)
+                   ON CONFLICT(project_id) DO UPDATE SET token=excluded.token""",
+                (project, access_token),
+            )
+            _set_status(conn, project, f"已通过 Notion OAuth 连接「{workspace_name}」" + (f"（授权页 ID：{template_page}）" if template_page else ""))
+
+        return HTMLResponse(
+            "<!doctype html><meta charset='utf-8'><title>Notion 已连接</title>"
+            "<script>if(window.opener){window.opener.postMessage({type:'dm-notion-oauth-ok'},location.origin);window.close();}"
+            f"else{{location.replace('/?project={int(project)}');}}</script>"
+            "<p>Notion 官方授权已完成，正在返回工作台…</p>"
+        )
