@@ -2,31 +2,6 @@ const byId = id => document.getElementById(id);
 const form = byId('importForm');
 const fields = form.elements;
 const stages = ['1 · 采集数据', '2 · 清洗数据', '3 · 分析数据', '4 · 确认选题', '5 · 生产成稿'];
-const sourceKindNames = {rss: 'RSS / Atom', web: '公开网页', api: 'JSON API', notion: 'Notion 库'};
-
-const sourceKindSpecs = {
-  rss: {
-    label: '订阅源 HTTPS 地址',
-    placeholder: 'https://example.com/feed.xml',
-    guide: '填写公开可访问的 HTTPS RSS 或 Atom 订阅链接，系统会自动解析文章标题、全文/摘要与发布链接，并按内容哈希去重。'
-  },
-  web: {
-    label: '目标网页 HTTPS 地址',
-    placeholder: 'https://example.com/articles/post-1',
-    guide: '填写公开 HTTPS 文章或公告网页地址，自动剥离脚本、导航栏与页脚，提取干净正文入库；支持定时监测页面内容更新。'
-  },
-  api: {
-    label: 'JSON API 接口 HTTPS 地址',
-    placeholder: 'https://api.example.com/v1/articles',
-    guide: '填写返回 JSON 记录的 HTTPS 接口。支持嵌套数组路径（如 data.items），最多连续读取 10 页。需要 Bearer 令牌时，先到「配置 → 授权与接口凭据」保存密钥，再在这里填写凭据名称。'
-  },
-  notion: {
-    label: '已授权的 Notion 数据库 ID 或链接',
-    placeholder: '粘贴 Notion Database 链接或 32 位 ID',
-    guide: '可直接使用「线上资料库」里的 Notion 连接。这里是旧版定时来源入口，授权可在「配置 → 授权与接口凭据」保存，不需要修改配置文件。'
-  }
-};
-
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp';
 const ALL_FILE_ACCEPT = '.csv,.json,.txt,.md,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm,' + IMAGE_ACCEPT;
 
@@ -34,9 +9,6 @@ let active = null;
 let filename = '';
 let extractedFrom = null;
 let projectId = 1;
-let editingSource = null;
-const projectSourceDrafts = new Map();
-let sourceChanged = false;
 let projectRows = [];
 const projectRuleDrafts = new Map();
 let pendingRuleEdits = false;
@@ -83,9 +55,7 @@ function switchProject(id) {
   if (id !== projectId) {
     window.readerSignals?.resetEntry();
     window.stageBotSettings?.close();
-    if (sourceChanged && window.confirm('保留「' + currentProject().name + '」未保存的来源配置？切回此项目后可继续编辑。取消将放弃这些修改。')) {
-      projectSourceDrafts.set(projectId, {id: editingSource, fields: Object.fromEntries(new FormData(byId('source')))});
-    }
+    onlineSourceEditor.preserveDraft(currentProject().name);
     if (pendingRuleEdits) {
       if (!window.confirm('保留「' + currentProject().name + '」未保存的工作流规则？切回此项目后可继续编辑。取消将放弃这些修改。')) projectRuleDrafts.delete(projectId);
     }
@@ -104,19 +74,7 @@ function switchProject(id) {
   byId('project').value = String(id);
   window.DMSelect?.refresh(byId('project'));
   rememberProject();
-  resetSourceEditor();
-  const sourceDraft = projectSourceDrafts.get(id);
-  if (sourceDraft) {
-    editingSource = sourceDraft.id;
-    selectSourceKind(sourceDraft.fields.kind);
-    for (const [key, value] of Object.entries(sourceDraft.fields)) byId('source').elements[key].value = value;
-    if (editingSource != null) {
-      byId('saveSource').textContent = '保存来源修改';
-      byId('cancelSourceEdit').hidden = false;
-    }
-    projectSourceDrafts.delete(id);
-    sourceChanged = true;
-  }
+  onlineSourceEditor.restoreDraft(id);
   applyDefaults();
 }
 
@@ -1313,28 +1271,6 @@ function renderEnvMatrix(connections) {
   matrix.append(advanced);
 }
 
-function selectSourceKind(kind) {
-  invalidateSourcePreview();
-  const select = byId('source').elements.kind;
-  select.value = kind;
-  document.querySelectorAll('#sourceKindCards .kindCard').forEach(card => {
-    card.classList.toggle('active', card.dataset.kind === kind);
-  });
-  const spec = sourceKindSpecs[kind] || sourceKindSpecs.rss;
-  byId('sourceAddressLabel').textContent = spec.label;
-  byId('source').elements.address.placeholder = spec.placeholder;
-  byId('sourceKindGuide').textContent = spec.guide;
-  byId('notionFields').hidden = !['notion', 'api'].includes(kind);
-  byId('apiFields').hidden = kind !== 'api';
-  byId('source').elements.title_field.value = kind === 'notion' ? 'Name' : 'title';
-  byId('source').elements.body_field.value = kind === 'notion' ? 'Body' : 'body';
-}
-
-document.querySelectorAll('#sourceKindCards .kindCard').forEach(card => {
-  card.onclick = () => { selectSourceKind(card.dataset.kind); sourceChanged = true; };
-});
-byId('source').elements.kind.onchange = event => selectSourceKind(event.target.value);
-
 let settingsOrigin=null;
 async function renderSettings(section = window.configurationCenter?.current) {
   const alreadyOpen=!byId('settings').hidden && route?.project === projectId;
@@ -1366,7 +1302,7 @@ async function renderSettings(section = window.configurationCenter?.current) {
 async function openChannels(section = window.sourceWorkspace?.current) {
   view('channels', {section});
   window.sourceWorkspace?.open(section);
-  await Promise.all([showSources(),window.collectionTasks.open(projectId),window.refreshOnlineLibraries?.()]);
+  await Promise.all([onlineSourceEditor.refresh(),window.collectionTasks.open(projectId),window.refreshOnlineLibraries?.()]);
 }
 async function openConfigSection(sectionId, options = {}) {
   if(['sourcesCard','collectionTasks','onlineLibraries'].includes(sectionId)){
@@ -1383,7 +1319,7 @@ async function openConfigSection(sectionId, options = {}) {
     if (version !== navigationVersion) return;
   }
   if (options.sourceKind) {
-    selectSourceKind(options.sourceKind);
+    onlineSourceEditor.selectKind(options.sourceKind);
   }
   if (!sectionId) return;
   window.configurationCenter?.open(sectionId);
@@ -1508,7 +1444,7 @@ byId('newProject').onsubmit = handle(async () => {
   const project = await api('/api/projects', 'POST', {name});
   if (version !== navigationVersion) { await loadProjects(); return; }
   projectId = project.id;
-  resetSourceEditor();
+  onlineSourceEditor.reset();
   await loadProjects();
 
   byId('newProject').reset();
@@ -1533,8 +1469,9 @@ byId('restorePage').onsubmit = handle(async () => {
 
 function rememberRuleEdits() {
   const values = Object.fromEntries(new FormData(byId('rules')));
-  values.remove_links = byId('rules').elements.remove_links.checked;
-  values.require_source_url = byId('rules').elements.require_source_url.checked;
+  values.remove_links = byId('rules').elements.remove_links?.checked || false;
+  values.require_source_url = byId('rules').elements.require_source_url?.checked || false;
+  values.exclude_official_news = byId('rules').elements.exclude_official_news ? byId('rules').elements.exclude_official_news.checked : true;
   projectRuleDrafts.set(projectId, values);
   pendingRuleEdits = true;
 }
@@ -1543,9 +1480,10 @@ byId('rules').onsubmit = handle(async () => {
   const id = projectId;
   const savedDraft = projectRuleDrafts.get(id);
   const rules = Object.fromEntries(new FormData(byId('rules')));
-  for (const key of ['min_length','evidence_count','analysis_max_tokens','topic_limit','daily_topic_limit','min_topic_sources','target_words','generation_max_tokens','dedup_threshold']) if (rules[key]!==undefined) rules[key]=Number(rules[key]);
+  for (const key of ['min_length','evidence_count','analysis_max_tokens','topic_limit','daily_topic_limit','min_topic_sources','target_words','generation_max_tokens','dedup_threshold','signal_window_days','recent_collision_days','collision_threshold','signal_cluster_threshold','min_engagement_likes']) if (rules[key]!==undefined) rules[key]=Number(rules[key]);
   rules.remove_links = byId('rules').elements.remove_links?.checked || false;
   rules.require_source_url = byId('rules').elements.require_source_url?.checked || false;
+  rules.exclude_official_news = byId('rules').elements.exclude_official_news ? byId('rules').elements.exclude_official_news.checked : true;
   rules.archive_library_id = rules.archive_library_id ? Number(rules.archive_library_id) : null;
   await api('/api/projects/' + id, 'PUT', rules);
   if (projectRuleDrafts.get(id) === savedDraft) projectRuleDrafts.delete(id);
@@ -1554,144 +1492,6 @@ byId('rules').onsubmit = handle(async () => {
   await loadProjects();
   notify('项目默认规则已保存，后续导入与采集将自动生效', 'ok');
 });
-
-function sourceValues() {
-  const values = Object.fromEntries(new FormData(byId('source')));
-  return {...values, minutes: Number(values.minutes), project_id: projectId};
-}
-
-let sourcePreviewVersion = 0;
-function invalidateSourcePreview() {
-  ++sourcePreviewVersion;
-  byId('sourcePreview').textContent = '';
-  byId('source').querySelector('[aria-invalid="true"]')?.removeAttribute('aria-invalid');
-}
-for (const eventName of ['input', 'change']) {
-  byId('source').addEventListener(eventName, () => { sourceChanged = true; invalidateSourcePreview(); });
-}
-
-byId('previewSource').onclick = handle(async () => {
-  if (!byId('source').reportValidity()) return;
-  invalidateSourcePreview();
-  const revision = sourcePreviewVersion;
-  const values = sourceValues();
-  const current = () => revision === sourcePreviewVersion && values.project_id === projectId;
-  byId('sourcePreview').textContent = '正在试采…';
-  let preview;
-  try {
-    preview = await api('/api/sources/preview', 'POST', values);
-  } catch (error) {
-    if (!current()) return;
-    byId('sourcePreview').textContent = '试采失败：' + error.message;
-    const fields = byId('source').elements;
-    const fieldErrors = [
-      [/下一页/, 'next_path'], [/记录路径/, 'records_path'], [/ID 字段|稳定 ID/, 'id_field'],
-      [/正文/, 'body_field'], [/授权变量|凭据名称/, 'token_alias'], [/地址|HTTPS/, 'address']
-    ];
-    const match = fieldErrors.find(([pattern]) => pattern.test(error.message));
-    const field = match && fields[match[1]];
-    if (field && field.offsetWidth) {
-      field.setAttribute('aria-invalid', 'true');
-      field.focus();
-    }
-    return;
-  }
-  if (!current()) return;
-  byId('sourcePreview').textContent = [
-    '试采成功 · 共读取 ' + preview.count + ' 条记录（预览前 ' + preview.sample.length + ' 条）：',
-    ...preview.sample.map(row => '• ' + row.title + ' — ' + row.body.slice(0, 120))
-  ].join('\n');
-});
-
-function resetSourceEditor() {
-  editingSource = null;
-  sourceChanged = false;
-  byId('source').reset();
-  byId('saveSource').textContent='保存并添加采集源';
-  byId('cancelSourceEdit').hidden=true;
-  byId('sourcePreview').textContent='';
-  selectSourceKind('rss');
-}
-byId('sourceImportBtn').onclick = () => {
-  if (importDraft?.project === projectId) view('setup');
-  else openImportView();
-};
-byId('cancelSourceEdit').onclick=resetSourceEditor;
-byId('source').onsubmit = handle(async () => {
-  const id=projectId;
-  await api(editingSource ? '/api/sources/'+editingSource : '/api/sources', editingSource ? 'PUT' : 'POST', sourceValues());
-  if (projectId!==id) return;
-  resetSourceEditor();
-  byId('sourcePreview').textContent = '';
-  await showSources();
-  notify('在线采集源已保存，可点击「立即刷新」拉取首批数据', 'ok');
-});
-
-async function showSources() {
-  const requestedProject = projectId;
-  const rows = await api('/api/sources?project_id=' + requestedProject);
-  if (requestedProject !== projectId) return;
-  const list = byId('sources');
-  list.replaceChildren();
-  if (!rows.length) {
-    list.append(element('p', '当前项目尚未添加在线采集源。在下方选择 RSS、公开网页、JSON API 或 Notion 数据库即可试采接入。', 'cardHint'));
-    return;
-  }
-  for (const row of rows) {
-    const section = element('section', '', 'sourceItem');
-    section.dataset.sourceId = row.id;
-    const head = element('div', '', 'sourceItemHead');
-    const titleWrap = element('div', '', 'sourceItemTitle');
-    titleWrap.append(
-      element('h3', row.name),
-      ...(row.platform ? [element('span', row.platform, 'badge')] : []),
-      element('span', sourceKindNames[row.kind] || row.kind, 'badge accent')
-    );
-    head.append(
-      titleWrap,
-      element('span', row.minutes > 0 ? '每 ' + row.minutes + ' 分钟自动抓取' : '仅手动刷新', 'badge ' + (row.minutes > 0 ? 'ok' : ''))
-    );
-    section.append(head);
-    if (row.address) section.append(element('span', row.address, 'sourceAddress'));
-    section.append(element('p', '最近状态：' + row.status, 'sourceStatus'));
-
-    const controls = element('div', '', 'sourceControls');
-    const edit = element('button','修改来源连接','ghost'); edit.type='button';
-    edit.onclick=()=>{
-      sourceChanged=false;
-      editingSource=row.id;selectSourceKind(row.kind);
-      for (const key of ['name','kind','address','minutes','platform','title_field','body_field','records_path','id_field','next_path','token_alias']) {
-        const field=byId('source').elements[key];if(field)field.value=row[key]??'';
-      }
-      byId('saveSource').textContent='保存来源修改';byId('cancelSourceEdit').hidden=false;
-      byId('sourcePreview').textContent='正在修改「'+row.name+'」。历史素材保留，新的配置用于后续采集。';
-      byId('source').scrollIntoView({block:'start'});byId('source').elements.name.focus({preventScroll:true});
-    };
-    const remove=element('button','移除来源','ghost');remove.type='button';
-    remove.onclick=handle(async()=>{
-      if(!window.confirm('移除「'+row.name+'」的采集配置？已经导入的素材和稿件会保留。'))return;
-      await api('/api/sources/'+row.id+'?project_id='+requestedProject,'DELETE');
-      if(projectId===requestedProject){if(editingSource===row.id)resetSourceEditor();await showSources();}
-    });
-    const refreshBtn = element('button', '立即刷新抓取', 'secondary');
-    refreshBtn.type = 'button';
-    refreshBtn.onclick = handle(async () => {
-      const version = navigationVersion;
-      try {
-        const result = await api('/api/sources/' + row.id + '/refresh', 'POST', {});
-        if (version !== navigationVersion || projectId !== requestedProject || byId('channels').hidden || byId('sourcesCard').hidden) return;
-        if (result.run) await show(result.run);
-        else notify('刷新完成：' + result.status, 'ok');
-      } finally {
-        if (projectId === requestedProject) await Promise.all([showSources(), historyList()]);
-      }
-    });
-
-    controls.append(refreshBtn,edit,remove);
-    section.append(controls);
-    list.append(section);
-  }
-}
 
 function line(container, title, note, action) {
   const row = element(action ? 'button' : 'div', '', 'overviewRow');
@@ -2173,9 +1973,9 @@ function updateWelcomeCollection() {
   const fields = byId('welcomeForm').elements;
   const topic = fields.mode.value === 'topic';
   const examples = {xiaohongshu:'粘贴小红书账号主页链接', bilibili:'粘贴 B站 UP 主主页链接，或填写 UID',
-    douyin:'粘贴抖音账号主页链接', instagram:'填写账号名，例如 @instagram', tiktok:'填写账号名，例如 @tiktok', x:'填写账号名，例如 @OpenAI'};
+    douyin:'粘贴抖音账号主页链接', instagram:'填写账号名，例如 @instagram', tiktok:'填写账号名，例如 @tiktok', x:'填写账号名，例如 @nasa'};
   byId('welcomeQueryLabel').textContent = topic ? '话题关键词' : '来源作者账号或主页链接';
-  fields.query.placeholder = topic ? '例如 AI科普、旅行攻略、摄影教程' : examples[fields.platform.value];
+  fields.query.placeholder = topic ? '例如 摄影教程、好物横评、旅行攻略、效率工具' : examples[fields.platform.value];
   byId('welcomeQueryHelp').textContent = topic ? '填写你关心的方向；留空也可以先创建项目。' : '填写想持续跟踪的账号；留空也可以先创建项目。';
   fields.query.setCustomValidity('');
 }
@@ -2259,7 +2059,16 @@ async function finishWelcome(choice) {
   }
 }
 
-selectSourceKind('rss');
+const onlineSourceEditor = createOnlineSourceEditor({
+  byId, element, api, handle, notify, historyList,
+  getProjectId: () => projectId,
+  getNavigationVersion: () => navigationVersion,
+  openRun: run => show(run)
+});
+byId('sourceImportBtn').onclick = () => {
+  if (importDraft?.project === projectId) view('setup');
+  else openImportView();
+};
 initializeAccounts();
 initializeConnectors();
 

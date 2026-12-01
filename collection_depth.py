@@ -93,6 +93,17 @@ def _vtt(text):
 
 
 def media_text(item, deadline):
+    if time.monotonic() >= deadline:
+        return item
+    if urlsplit(item.get('url') or '').netloc == 'www.bilibili.com' and re.fullmatch(r'BV[A-Za-z0-9]{10}|av[0-9]+', str(item.get('external_id') or '')):
+        try:
+            enriched = bili(dict(item))
+            if enriched.get('media_parts'):
+                item['media_parts'] = enriched['media_parts']
+            if enriched.get('content_level') == 'subtitle' and (enriched.get('body') or '').strip():
+                return enriched
+        except Exception:
+            pass
     sibling = Path(sys.executable).with_name('yt-dlp.exe' if os.name == 'nt' else 'yt-dlp')
     executable = str(sibling) if sibling.is_file() else shutil.which('yt-dlp')
     if not executable or time.monotonic() >= deadline:

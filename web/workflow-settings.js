@@ -4,33 +4,48 @@
 
   const scope = '新采集或导入的素材会使用这些规则。旧素材要重新处理，请打开原批次，点「按当前项目规则重算」。';
   const sections = [
+    {id: 'laneConfig', title: '项目赛道与定位', fields: [
+      ['niche_name', '当前项目所属赛道 / 方向', 'text', '', 120, null, '直接输入你做的领域即可（例如：汽车、数码、美食、摄影、AI 等），四个采集维度固定通用。'],
+      ['content_pillars', '账号定位栏目', 'text', '实用方法与工具, 热议话题拆解, 痛点加解法', 500, null, '多个栏目用逗号分隔。每日候选选题会自动匹配最贴合的栏目。']
+    ]},
     {id: 'cleaningConfig', title: '清洗规则', fields: [
       ['min_length', '最短正文保留长度（字）', 'number', 1, 1, 10000, '例如：30，少于 30 字的正文会被排除。'],
       ['dedup_mode', '正文去重方式', 'select', 'exact', [['exact', '完全相同才去重'], ['similar', '相似正文去重'], ['off', '不去重']], null, '例如：转载内容较多时选择「相似正文去重」。'],
       ['dedup_threshold', '多像才算重复', 'number', 0.85, 0.7, 0.99, '填 0.90，表示正文至少九成相似才算重复。', 0.01],
+      ['exclude_official_news', '自动排除纯官方新闻与产品发布通告', 'checkbox', true, null, null, '在热议话题与对标账号维度中，若标题/摘要命中官方发布词且评论区无读者痛点追问，则自动拦截。'],
+      ['official_terms', '官方新闻与通告特征词', 'text', '正式宣布, 战略合作, 官方公告, 版本更新日志, 融资消息, 盛大开启', 2000, null, '多个词用逗号分隔，用于识别无痛点追问的纯公关通告或机械搬运。'],
+      ['recent_collision_days', '近期已发撞题过滤窗口（天）', 'number', 14, 0, 90, '填 14 表示自动比对近 14 天已发布或已成稿题目，避免重复输出同形选题；填 0 关闭。'],
+      ['collision_threshold', '撞题相似度阈值', 'number', 0.55, 0.3, 0.95, '默认 0.55；数值越低越严格拦截相近题目。', 0.05],
       ['exclude_terms', '排除词（选填）', 'text', '', 2000, null, '多个词用逗号或换行分隔。例如：广告, 招聘；正文命中任一词会被排除。'],
       ['remove_links', '移除正文中的链接', 'checkbox', false, null, null, '仅移除正文中的网址，保留原始素材。'],
-      ['exclude_title_terms', '标题排除词（选填）', 'text', '', 2000, null, '例如：官方公告, 版本更新。只匹配标题中的文字。'],
+      ['exclude_title_terms', '标题排除词（选填）', 'text', '', 2000, null, '例如：抽奖, 转发福利。只匹配标题中的文字。'],
       ['require_source_url', '剔除缺少来源链接的批次素材', 'checkbox', false, null, null, '适合外部帖子。单独记录的读者原话仍可用文字注明出处。']
     ]},
     {id: 'analysisConfig', title: '分析规则', fields: [
       ['analysis_engine', '分析方式', 'select', 'evidence', [['evidence', '整理原句证据'], ['model', '使用 AI 分析']], null, '整理原句证据无需模型服务；AI 分析需要先配置内容理解服务。'],
       ['evidence_count', '每条素材最多提取几条证据', 'number', 3, 1, 5, '例如：3，每条素材最多保留三条可追溯表述。'],
+      ['signal_cluster_threshold', '同义痛点自动归并阈值', 'number', 0.55, 0, 0.95, '把不同评论区反复出现的同义追问合并进同一选题；填 0 关闭自动归并。', 0.05],
+      ['heat_weight', '选题排序权重策略', 'select', 'balanced', [['balanced', '痛点与可见热度均衡（推荐）'], ['pain_first', '读者痛点原话数优先'], ['heat_first', '爆款赞藏评可见数据优先'], ['ai_practical', '领域实用素材与对标账号优先']], null, '决定每日短名单优先把哪类候选排在最前面。'],
+      ['min_engagement_likes', '外部作品最低点赞门槛', 'number', 0, 0, 1000000, '填 0 不限制；例如填 50 可过滤尚无验证热度的低赞帖子（本号提问不受影响）。'],
       ['analysis_max_tokens', 'AI 分析报告最长能写多少', 'number', 2000, 256, 8000, '单位是 token，和中文字数不同。拿不准可以保留默认值 2000。'],
       ['focus', '优先关注哪些词（选填）', 'text', '', 200, null, '例如填「成本」。分析时会优先摘出提到成本的句子。']
     ]},
     {id: 'topicConfig', title: '选题规则', fields: [
       ['landing_view', '打开工作台先看什么', 'select', 'overview', [['overview', '账号运营总览'], ['topics', '今天的选题']], null, '从普通首页进入时使用。直接打开某个页面链接时仍进入对应页面。'],
-      ['preferred_angles', '希望多看的选题短语', 'textarea', '', 1000, null, '每行一个，例如「剪辑成本」。标题包含任意一行时提高优先级。'],
+      ['signal_window_days', '每日信号滚动窗口（天）', 'number', 7, 1, 30, '默认聚合近 7 天的四维作品信号与评论原话，锁过的题在窗口期内不重复打扰。'],
+      ['preferred_angles', '希望多看的选题短语', 'textarea', '', 1000, null, '每行一个，例如「避坑对比」。标题包含任意一行时提高优先级。'],
       ['avoid_angles', '希望少看的选题短语', 'textarea', '', 1000, null, '每行一个，例如「融资公告」。命中时降低优先级，仍保留候选。'],
-      ['topics', '按哪些主题合并素材（选填）', 'text', '', 500, null, '例如填「剪辑, 求职」。多份素材提到剪辑时，它们可以合成一个候选题。'],
+      ['topics', '按哪些主题合并素材（选填）', 'text', '', 500, null, '例如填「字幕, 封面」。多份素材提到同一主题时，可以合成一个候选题。'],
       ['topic_limit', '每批最多推荐几个选题', 'number', 10, 1, 20, '默认最多出 10 个。可用素材少时，题目也会少。'],
-      ['daily_topic_limit', '优先展示几个选题', 'number', 3, 1, 3, '默认先看前 3 个。点「查看全部候选」，其他题也能选。'],
-      ['min_topic_sources', '每个批次选题至少要有几个来源', 'number', 1, 1, 10, '填 2，至少需要两组来源。同作者或同网站会合并计算，是否互相转载还需看原文。']
+      ['daily_topic_limit', '每日短名单展示几个选题', 'number', 3, 1, 5, '默认每天精选前 3 个行动选题；点「查看全部候选」也能选其他题。'],
+      ['min_topic_sources', '每个批次选题至少要有几个来源', 'number', 1, 1, 10, '填 2，至少需要两组来源。同作者或同网站会合并计算，是否互相转载还需看原文。'],
+      ['ai_handoff_rules', '喂给下游 AI 的防扑街创作铁律（防看不懂 · 防没人看）', 'textarea',
+        '1. 前5秒/首图禁抛专业术语，必须先说普通人能感知的具体结果或痛点；\n2. 遇到技术概念必须配一句大白话生活比喻，确保零基础观众看懂；\n3. 一期只解决1个核心卡点、最多拆3步操作，砍掉冗长背景科普；\n4. 严格基于交接包内的原帖图文OCR/视频转写事实制作，未提及的细节绝不凭空编造；\n5. 严禁使用“赋能、闭环、颠覆性、总而言之、让我们深入探讨”等AI套话；\n6. 结尾必须给出一页可直接截图保存的步骤/避坑速查卡，拉升收藏率。',
+        3000, null, '复制选题包给下游 AI 生成图文或视频时，会自动把这套铁律放在最前面约束 AI 输出。']
     ]},
     {id: 'writingConfig', title: '生产规则', fields: [
-      ['audience', '主要写给谁', 'text', '', 200, null, '例如：第一次用 AI 剪视频的人。'],
-      ['style', '默认成稿文体', 'text', '文章', 100, null, '例如：公众号深度长文、行业洞察周报。'],
+      ['audience', '主要写给谁', 'text', '', 200, null, '例如：刚入门手机摄影的普通用户、想做快手晚餐的上班族、关注效率工具的创作者。'],
+      ['style', '默认成稿文体', 'text', '文章', 100, null, '仅在使用工作流起草功能时用到，例如：文章、研究简报。'],
       ['target_words', '目标成稿字数', 'number', 1200, 100, 10000, '例如：1200；字数是写作目标，材料不足时需要补充证据。'],
       ['writing_requirements', '补充写作要求（选填）', 'textarea', '', 4000, null, '例如：先给结论，再列证据；保留来源编号，不补造数据。'],
       ['outline', '写作提纲（选填）', 'textarea', '', 4000, null, '例如：背景、主要发现、不同观点、仍需核实的问题。每行一项。'],
@@ -131,6 +146,11 @@
           field.append(label,description);group.append(field);
         }
       }
+      if (section.id === 'laneConfig') {
+        const fixedNote = help('采集固定为四个维度：① 同赛道对标账号、② 站内热议话题、③ 本号读者提问、④ 领域实用素材（图文与视频作品内容及评论均完整解析）。只需填写上方你的赛道方向即可直接通用。');
+        fixedNote.classList.add('workflowFieldWide');
+        group.append(fixedNote);
+      }
       if (section.id === 'analysisConfig') {
         const status = help('');
         status.id = 'workflowModelHelp';
@@ -198,6 +218,8 @@
     }
     form.before(nav);
     updateHelp();
+    window.collectionTasks?.syncLaneUI?.();
+    window.readerSignals?.syncLaneUI?.();
   }
 
   function sync() {
@@ -206,8 +228,9 @@
     if (!form) return;
     const settings = {...currentProject().settings, ...projectRuleDrafts.get(projectId)};
     // applyDefaults assigns .value; checkboxes also need their actual checked state.
-    for (const key of ['remove_links', 'require_source_url']) {
-      const value = settings[key];
+    for (const key of ['remove_links', 'require_source_url', 'exclude_official_news']) {
+      if (!form.elements[key]) continue;
+      const value = settings[key] ?? (key === 'exclude_official_news');
       form.elements[key].checked = value === true || value === 'true' || value === 1;
     }
     const target = form.elements.archive_library_id;
@@ -217,6 +240,8 @@
     }
     target.value = selected;
     updateHelp();
+    window.collectionTasks?.syncLaneUI?.();
+    window.readerSignals?.syncLaneUI?.();
   }
 
   let archiveRequest = 0;
@@ -264,7 +289,9 @@
     if (!container || !run?.payload) return null;
     container.querySelector(':scope > [data-workflow-summary]')?.remove();
     const config = run.payload.config || {};
-    const section = sections[Math.max(0, Math.min(4, Number(run.stage || 1) - 1))];
+    const stageIds = ['cleaningConfig', 'analysisConfig', 'topicConfig', 'writingConfig', 'archiveConfig'];
+    const targetStageId = stageIds[Math.max(0, Math.min(4, Number(run.stage || 1) - 1))];
+    const section = sections.find(s => s.id === targetStageId) || sections[0];
     const summary = element('section', '', 'settingsSummary');
     summary.dataset.workflowSummary = '';
     summary.append(element('h3', '本批次' + section.title), help('本批次使用创建时保存的配置。' + scope + '。'));

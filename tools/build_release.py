@@ -11,15 +11,16 @@ peer_report.py web/peer-report.js tests/test_peer_report.py tests/peer_report_br
 stage_bots.py stage_playbook.py tools/model_stage_worker.py web/stage-bots.js documents/阶段助手接入.md
 tests/stage_bots_browser.py tests/test_stage_bots.py tests/test_model_stage_worker.py
 reader_signals.py web/reader-signals.js tests/reader_signals_browser.py tests/test_reader_signals.py tools/publish-extension/test_reader_comments.py tools/publish-extension/test_collection_upload.py documents/读者信号与每日选题方案.md
+skills/dm-workbench/SKILL.md
 README.md README_EN.md CHANGELOG.md PRODUCT.md DESIGN.md documents/工作台全面强化计划.md LICENSE NOTICE assets/overview.png assets/evidence.png assets/draft-review.png requirements.txt requirements-local-ai.txt local_ai.py local_asr.py processing_settings.py online_libraries.py tools/start_local_workbench.py 启动工作台.command Dockerfile compose.yaml .dockerignore .dm.env.example .gitignore
 .github/workflows/check.yml tools/build_release.py tests/release_browser.py tests/workflow_overview_browser.py tests/library_browser.py tests/test_platform_account_management.py
 tests/collection_media_browser.py tests/collection_extension_browser.py tests/publishing_browser.py tests/long_lists_browser.py
 documents/2026-11-28-工作台需求实施进度.xlsx
-workflow_engine.py service_credentials.py draft_archive.py account_reporting.py
+workflow_engine.py service_credentials.py draft_archive.py account_reporting.py account_routes.py source_routes.py workbench_library.py notion_delivery.py notion_kb.py
 app.py analysis.py backup.py collection.py connections.py extraction.py integrations.py references.py publishing.py collection_tasks.py collection_reader.py collection_browser.py collection_depth.py content_media.py content_understanding.py content_pipeline.py content_image_store.py tools/image-ocr.py
-web/source-workspace.js web/flow-navigation.css web/form-layout.css web/ui-icons.js web/component-polish.css web/date-picker.js web/date-picker.css web/select-control.js web/select-control.css
+web/source-workspace.js web/online-source-editor.js web/flow-navigation.css web/form-layout.css web/ui-icons.js web/component-polish.css web/date-picker.js web/date-picker.css web/select-control.js web/select-control.css
 web/brand/chestnut.webp web/brand/chestnut-avatar.webp web/chestnut-theme.css web/configuration-center.js web/workflow-settings.js web/stage-tools.js web/service-credentials.js web/draft-archive.js
-web/index.html web/online-libraries.js web/platform-picker.js web/processing-settings.js web/operator-settings.css web/accounts.js web/dashboard.js web/integrations.js web/library.js web/publishing.js web/publishing.css web/collection-tasks.js web/collection-tasks.css
+web/index.html web/online-libraries.js web/notion-kb.js web/platform-picker.js web/processing-settings.js web/operator-settings.css web/accounts.js web/dashboard.js web/integrations.js web/library.js web/publishing.js web/publishing.css web/collection-tasks.js web/collection-tasks.css
 tools/publish-extension/manifest.json tools/publish-extension/bridge.js tools/publish-extension/background.js
 tools/publish-extension/workbench.mjs tools/publish-extension/fill.mjs tools/publish-extension/popup.html tools/publish-extension/popup.js
 tools/publish-extension/README.md tools/publish-extension/smoke.test.mjs
@@ -29,7 +30,7 @@ web/style.css web/overview.css web/account-overview.css web/workspace.css web/li
 web/icons/instagram.svg web/icons/tiktok.svg web/icons/x.svg web/icons/wechat.svg web/icons/xhs.svg web/icons/douyin.svg web/icons/bilibili.svg web/icons/youtube.svg
 tests/date-picker-browser.py tests/test_workflow_engine.py tests/test_workflow_settings.py tests/test_service_credentials.py tests/test_draft_archive.py
 tests/test_account_daily.py tests/test_workbench.py tests/test_extensions.py tests/test_collection.py tests/test_library.py
-tests/test_references.py tests/test_integrations.py tests/test_publishing.py tests/test_collection_tasks.py tests/test_collection_reader.py tests/test_collection_depth.py tests/test_content_media.py tests/test_content_understanding.py tests/test_content_pipeline.py tests/test_local_ai.py tests/test_local_asr.py tests/test_processing_settings.py tests/test_online_libraries.py tests/test_onboarding_collection.py tests/browser_acceptance.py
+tests/test_references.py tests/test_integrations.py tests/test_publishing.py tests/test_notion_kb.py tests/test_collection_tasks.py tests/test_collection_reader.py tests/test_collection_depth.py tests/test_content_media.py tests/test_content_understanding.py tests/test_content_pipeline.py tests/test_local_ai.py tests/test_local_asr.py tests/test_processing_settings.py tests/test_online_libraries.py tests/test_onboarding_collection.py tests/browser_acceptance.py
 '''.split()
 
 

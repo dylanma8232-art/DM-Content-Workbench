@@ -353,6 +353,22 @@
         if (activePage(page)) notify(item.title + ' · ' + difference, 'ok');
       });
       if (item.created) detail.append(node('small', '批次日期 · ' + batchCalendarDay(item.created)));
+      if (item.readiness || item.media_kind || item.metrics) {
+        const metaBadges = node('div', '', 'lib-material-telemetry');
+        const readinessMap = {L2: 'L2 全深度就绪（正文+媒体+解析/评论）', L1: 'L1 正文/字幕可用', L0: 'L0 仅浅层摘要'};
+        if (item.readiness) metaBadges.append(node('span', readinessMap[item.readiness] || item.readiness, 'readinessBadge ' + item.readiness.toLowerCase()));
+        if (item.media_kind) {
+          const mkLabel = {video: '视频作品', image: '图文作品', audio: '音频素材', text: '文本记录'}[item.media_kind] || item.media_kind;
+          metaBadges.append(node('span', mkLabel, 'mediaKindBadge'));
+        }
+        if (item.metrics && typeof item.metrics === 'object') {
+          const mParts = [['likes', '赞'], ['collects', '藏'], ['comments', '评'], ['shares', '转'], ['views', '播']]
+            .filter(([k]) => Number(item.metrics[k]) > 0)
+            .map(([k, l]) => `${l} ${Number(item.metrics[k]).toLocaleString()}`);
+          if (mParts.length) metaBadges.append(node('span', mParts.join(' · '), 'metricsBadge'));
+        }
+        if (metaBadges.children.length) detail.append(metaBadges);
+      }
       if (typeof item.author === 'string' && item.author) detail.append(node('p', '作者 · ' + item.author));
       for (const media of item.media_links || []) {
         if (typeof media?.url !== 'string') continue;

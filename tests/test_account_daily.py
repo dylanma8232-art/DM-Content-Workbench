@@ -106,7 +106,7 @@ class AccountDailyTests(WorkbenchFixture):
     base = '/api/projects/1'
 
     def register(self, account, day):
-        with patch('app.date') as clock:
+        with patch('account_routes.date') as clock:
             clock.today.return_value = date.fromisoformat(day)
             self.client.put(self.base + '/platform-accounts', json=dict(platform='blog', account=account)).raise_for_status()
 

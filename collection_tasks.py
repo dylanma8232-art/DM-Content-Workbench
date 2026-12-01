@@ -41,7 +41,7 @@ RESERVED = {"instagram": {"p", "reel", "reels", "accounts", "explore", "direct",
 Identifier = Annotated[int, Field(ge=1, le=2**63 - 1)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True)]
 CollectorLabel = Annotated[Text, Field(max_length=256)]
-SignalLane = Literal['peer', 'scene', 'trend', 'own']
+SignalLane = Literal['peer', 'trend', 'own', 'ai_material']
 PLUGIN_PENDING = '等待浏览器插件采集并回传作品'
 
 
@@ -94,7 +94,16 @@ class ReaderComment(BaseModel):
     reader: Text = Field(default='', max_length=100)
 
 
+class EngagementMetrics(BaseModel, extra='ignore'):
+    likes: int | None = Field(default=None, ge=0, le=10**12)
+    collects: int | None = Field(default=None, ge=0, le=10**12)
+    comments: int | None = Field(default=None, ge=0, le=10**12)
+    shares: int | None = Field(default=None, ge=0, le=10**12)
+    views: int | None = Field(default=None, ge=0, le=10**12)
+
+
 class Item(BaseModel):
+    metrics: EngagementMetrics | None = None
     comment_read_status: Literal['detail_unavailable','read','login_required','time_limit','no_permission'] | None = None
     comment_limit: int | None = Field(default=None,strict=True,ge=0,le=20)
     reader_comments: list[ReaderComment] = Field(default_factory=list, max_length=20)
@@ -197,6 +206,14 @@ def normalized(platform, item):
     for key in ('comment_read_status','comment_limit'):
         if record[key] is None:
             del record[key]
+    if record.get('metrics') is None:
+        record.pop('metrics', None)
+    else:
+        cleaned_metrics = {k: v for k, v in record['metrics'].items() if v is not None}
+        if cleaned_metrics:
+            record['metrics'] = cleaned_metrics
+        else:
+            del record['metrics']
     if not record['reader_comments']:
         del record['reader_comments']
     return record
@@ -224,13 +241,10 @@ def comment_feedback(record, platform):
     if not limit:
         reason = '本任务已关闭评论采集'
     elif count < limit:
-        if platform == 'x':
-            reason = 'X 暂不支持读取评论'
-        else:
-            reason = {'time_limit':'详情读取超时','no_permission':'未授权读取详情页',
-                      'login_required':'页面跳转或需要登录','detail_unavailable':'未能定位作品详情区',
-                      'read':'当前页面可读取的去重评论不足上限'}.get(record.get('comment_read_status'),
-                      '旧版回传未记录评论不足原因')
+        reason = {'time_limit':'详情读取超时','no_permission':'未授权读取详情页',
+                  'login_required':'页面跳转或需要登录','detail_unavailable':'未能定位作品详情区',
+                  'read':'当前页面可读取的去重评论不足上限'}.get(record.get('comment_read_status'),
+                  '旧版回传未记录评论不足原因')
     return dict(count=count,limit=limit,reason=reason)
 
 
@@ -263,8 +277,18 @@ def initialize(conn):
     if 'comment_limit' not in task_columns:
         conn.execute('ALTER TABLE collection_tasks ADD COLUMN comment_limit INTEGER NOT NULL DEFAULT 20 CHECK(comment_limit BETWEEN 0 AND 20)')
     if 'signal_lane' not in task_columns:
-        conn.execute("ALTER TABLE collection_tasks ADD COLUMN signal_lane TEXT NOT NULL DEFAULT 'trend' CHECK(signal_lane IN ('peer','scene','trend','own'))")
+        conn.execute("ALTER TABLE collection_tasks ADD COLUMN signal_lane TEXT NOT NULL DEFAULT 'trend' CHECK(signal_lane IN ('peer','trend','own','ai_material'))")
         conn.execute("UPDATE collection_tasks SET signal_lane='peer' WHERE mode='account'")
+    else:
+        ddl_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='collection_tasks'").fetchone()
+        ddl_sql = (ddl_row[0] or '') if ddl_row else ''
+        if "'scene'" in ddl_sql or "'ai_material'" not in ddl_sql:
+            saved_lanes = list(conn.execute('SELECT id, signal_lane FROM collection_tasks'))
+            conn.execute('ALTER TABLE collection_tasks DROP COLUMN signal_lane')
+            conn.execute("ALTER TABLE collection_tasks ADD COLUMN signal_lane TEXT NOT NULL DEFAULT 'trend' CHECK(signal_lane IN ('peer','trend','own','ai_material'))")
+            for tid, lane in saved_lanes:
+                mapped = lane if lane in ('peer', 'trend', 'own', 'ai_material') else 'trend'
+                conn.execute('UPDATE collection_tasks SET signal_lane=? WHERE id=?', (mapped, tid))
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_comments'").fetchone():
         conn.execute('''CREATE TABLE collection_comments(project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             platform TEXT NOT NULL, external_id TEXT NOT NULL, lane TEXT NOT NULL, reader TEXT NOT NULL,
@@ -620,6 +644,13 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                     persist(conn, run)
                     dispatch_collected_run(conn, run, 'analysis')
                 run_id = run['id']
+                from reader_signals import ingest_work_signal
+                kept_ids = ({row['id'] for row in run['payload'].get('cleaned', []) if row.get('reason') == '保留'}
+                            if 'cleaned' in run['payload'] else {m['id'] for m in materials})
+                for mat in materials:
+                    if mat['id'] in kept_ids:
+                        ingest_work_signal(conn, project, task['signal_lane'], task['platform'],
+                                           mat['raw'], run_id=run_id, material_id=mat['id'])
             added, duplicates = len(materials) - updated, len(records) - len(materials)
             depth_counts = {label: sum(r['content_level'] == label for r in records)
                             for label in ('title_only', 'summary', 'visible_text', 'detail_text', 'subtitle', 'transcript')}
@@ -665,7 +696,10 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                          (project, run_id, name, len(records), added, updated, duplicates))
             conn.execute("UPDATE collection_tasks SET status='completed',signature=?,receipt=?,current_partial=NULL,lease_until=0,last_error='',last_run_id=COALESCE(?,last_run_id) WHERE id=?",
                          (signature, json.dumps(result, ensure_ascii=False), run_id, source))
-            return result
+        if added or updated or signal_count:
+            import notion_kb
+            notion_kb.schedule_auto_sync_materials(database, project_settings, project)
+        return result
 
     @app.post(route + '/{source}/results')
     def results(project: Identifier, source: Identifier, form: Results):

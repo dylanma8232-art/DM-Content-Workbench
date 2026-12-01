@@ -25,7 +25,7 @@ export function collectDetail(task, item, waitForComments = false) {
     douyin:['[data-e2e="detail-video-info"], [data-e2e="video-detail"], main', '[data-e2e="video-desc"], [data-e2e="detail-video-desc"]', '[data-e2e="detail-video-title"]'],
     tiktok:['[data-e2e="browse-video-desc"], [data-e2e="video-detail"], main', '[data-e2e="browse-video-desc"], [data-e2e="video-desc"]', '[data-e2e="browse-video-desc"]'],
     instagram:['main article, [role="dialog"] article', 'h1, [data-testid="post-caption"]', 'h1'],
-    x:['article[data-testid="tweet"]', '[data-testid="tweetText"]', '']
+    x:['article[data-testid="tweet"]', '[data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"], [data-testid="tweetText"]', '[data-testid="twitter-article-title"]']
   };
   const [rootSelector, textSelector, titleSelector] = specs[task.platform];
   let roots = [...document.querySelectorAll(rootSelector)].filter(visible);
@@ -79,6 +79,45 @@ export function collectDetail(task, item, waitForComments = false) {
     }
   }
   if (task.platform === 'bilibili' && result.reader_comments.length < commentLimit) readBiliThreads();
+  if (commentLimit && task.platform === 'x' && result.reader_comments.length < commentLimit) {
+    for (const article of document.querySelectorAll('article[data-testid="tweet"]')) {
+      if (article === root || !visible(article)) continue;
+      const isMain = [...article.querySelectorAll('a[href]')].some(a => {
+        try { return new URL(a.href).pathname.match(/\/status\/(\d+)/)?.[1] === item.external_id && a.querySelector('time'); } catch { return false; }
+      });
+      if (isMain) continue;
+      const bodyNode = [...article.querySelectorAll('[data-testid="tweetText"]')].find(visible);
+      const userNode = [...article.querySelectorAll('[data-testid="User-Name"]')].find(visible);
+      addComment(bodyNode, userNode);
+      if (result.reader_comments.length >= commentLimit) break;
+    }
+  }
+  function parseMetric(raw) {
+    const cleaned = String(raw || '').trim().replace(/,/g, '').replace(/^(?:点赞|喜欢|收藏|评论|分享|转发|播放|浏览)\s*/, '');
+    const m = cleaned.match(/(\d+(?:\.\d+)?)\s*([万亿wWkKmM])?\+?/);
+    if (!m) return null;
+    const units = {'万': 1e4, w: 1e4, W: 1e4, '亿': 1e8, k: 1e3, K: 1e3, m: 1e6, M: 1e6};
+    const val = Math.round(Number(m[1]) * (m[2] ? units[m[2]] : 1));
+    return Number.isSafeInteger(val) && val >= 0 ? val : null;
+  }
+  const detailMetrics = {
+    xiaohongshu: {likes: '.engage-bar-style .like-wrapper .count, .like-wrapper .count', collects: '.engage-bar-style .collect-wrapper .count, .collect-wrapper .count', comments: '.engage-bar-style .chat-wrapper .count, .chat-wrapper .count, .total', shares: '.engage-bar-style .share-wrapper .count, .share-wrapper .count'},
+    bilibili: {likes: '.video-like-info', collects: '.video-fav-info', shares: '.video-share-info', views: '.view-text', comments: '.total-reply'},
+    douyin: {likes: '[data-e2e="video-player-digg"], [data-e2e="detail-video-digg"]', collects: '[data-e2e="video-player-collect"], [data-e2e="detail-video-collect"]', comments: '[data-e2e="video-player-comment"], [data-e2e="detail-video-comment"]', shares: '[data-e2e="video-player-share"]'},
+    tiktok: {likes: '[data-e2e="like-count"], [data-e2e="browse-like-count"]', collects: '[data-e2e="undefined-count"], [data-e2e="bookmark-count"]', comments: '[data-e2e="comment-count"], [data-e2e="browse-comment-count"]', shares: '[data-e2e="share-count"]'},
+    x: {likes: '[data-testid="like"]', collects: '[data-testid="bookmark"]', comments: '[data-testid="reply"]', shares: '[data-testid="retweet"]', views: 'a[href$="/analytics"]'},
+    instagram: {likes: 'section a[href$="/liked_by/"], section span'}
+  }[task.platform] || {};
+  const mergedMetrics = {...(item.metrics || {})};
+  const metricScope = ['xiaohongshu', 'douyin', 'tiktok'].includes(task.platform) ? (root.closest?.('main, body') || root) : root;
+  for (const [k, sel] of Object.entries(detailMetrics)) {
+    const node = [...(metricScope.querySelectorAll?.(sel) || [])].find(visible);
+    if (!node) continue;
+    const rawText = node.getAttribute?.('aria-label') || node.innerText || '';
+    const val = parseMetric(rawText);
+    if (val !== null) mergedMetrics[k] = val;
+  }
+  if (Object.keys(mergedMetrics).length) result.metrics = mergedMetrics;
   const mediaSelectors = {
     xiaohongshu: '.note-slider img, .swiper-slide img, .media-container img',
     instagram: 'img[alt]', x: '[data-testid="tweetPhoto"] img',

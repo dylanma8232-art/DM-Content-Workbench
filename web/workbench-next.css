@@ -1390,10 +1390,723 @@ html[data-dm-theme="dark"] .folio span {
   #stages li::after,
   .light.ok::before,
   .dmFlowStrip .flowDot,
-  #notice {
+  #notice,
+  .topicActionCard {
     animation: none !important;
   }
-  button, dialog, #pipeline button, .mediaModeCard, .kindCard, .sourceEntryChoice {
+  button, dialog, #pipeline button, .mediaModeCard, .kindCard, .sourceEntryChoice, .hookOption, .lanePill, .topicActionCard {
     transition: none !important;
   }
+}
+
+/* ==========================================================================
+   11. Five-Lane Collection Strategy Bar, Actionable Topic Workspace & Telemetry
+   ========================================================================== */
+.laneStrategyPanel {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: linear-gradient(135deg, var(--bg-elevated) 0%, var(--card) 100%);
+}
+.laneStrategyHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.laneStrategyHead strong {
+  font-size: 13.5px;
+  font-weight: 680;
+  color: var(--t1);
+}
+.laneStrategyHead small {
+  font-size: 12px;
+  color: var(--t3);
+}
+.laneStrategyPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+button.lanePill {
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--t2);
+  font-size: 12.5px;
+  font-weight: 580;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease, color var(--t-fast) ease, transform var(--t-fast) var(--ease-out-expo);
+}
+button.lanePill:hover {
+  border-color: var(--accent);
+  color: var(--t1);
+  background: var(--subtle);
+}
+button.lanePill.isActive,
+button.lanePill[aria-pressed="true"] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 680;
+  box-shadow: 0 1px 4px rgb(200 79 24 / 12%);
+}
+.laneStrategySpec {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--t2);
+}
+.laneStrategySpec strong {
+  color: var(--accent-ink);
+}
+
+/* Daily Signals HUD & Actionable Topic Cards */
+.dailySignalHud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.hudPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.hudPill.accent {
+  background: var(--accent-bg);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  font-weight: 640;
+}
+
+.readerDaily .topicActionCard {
+  display: grid;
+  gap: 11px;
+  padding: clamp(14px, 2vw, 20px);
+  margin-bottom: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  min-width: 0;
+  transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, box-shadow var(--t-mid) var(--ease-out-expo);
+}
+.readerDaily .topicActionCard.isShortlist {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--accent-line) 75%, var(--line));
+  box-shadow: 0 2px 10px rgb(31 24 16 / 4%);
+}
+.readerDaily .topicActionCard:hover {
+  border-color: var(--accent);
+}
+.readerDaily .topicActionCard > h3 {
+  margin: 0;
+  font-size: clamp(16px, 1.4vw, 19px);
+  font-weight: 720;
+  line-height: 1.38;
+  letter-spacing: -0.015em;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+.readerDaily .topicActionCard > p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+.readerDaily .topicActionCard > p > strong {
+  color: var(--t1);
+}
+
+.topicMetaPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.topicTag,
+.signalMediaTag,
+.filterReasonBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 620;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.topicTag.viability-good {
+  background: var(--good-bg);
+  color: var(--good);
+  border: 1px solid var(--good-line);
+}
+.topicTag.viability-info {
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-line);
+}
+.topicTag.viability-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-line);
+}
+.viabilityCheckStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vCheck {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.vCheck.ok {
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  color: var(--t2);
+}
+.vCheck.warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: var(--warn);
+}
+.topicTag.pillar {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-line);
+}
+.topicTag.format {
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-line);
+}
+.topicTag.metrics {
+  background: var(--good-bg);
+  color: var(--good);
+  border: 1px solid var(--good-line);
+}
+.topicTag.lane {
+  background: var(--subtle);
+  color: var(--t2);
+  border: 1px solid var(--line);
+}
+.signalMediaTag {
+  background: color-mix(in srgb, var(--flow-cyan) 13%, var(--card));
+  color: var(--flow-cyan);
+  border: 1px solid color-mix(in srgb, var(--flow-cyan) 30%, var(--line));
+}
+.filterReasonBadge {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-line);
+}
+
+/* Highlighted Creator Brief ("这期做什么内容") */
+.actionBriefBox {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid var(--accent-line);
+  background: color-mix(in srgb, var(--accent-bg) 48%, var(--card));
+}
+.actionBriefBox p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+.actionBriefBox .gapAnalysisLine {
+  font-size: 12.5px;
+  color: var(--t2);
+}
+
+/* Interactive 3 Title + Hook Picker */
+.hookChoiceGroup {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.hookChoiceLabel {
+  font-size: 12px;
+  color: var(--t3);
+}
+.hookChoiceList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 8px;
+}
+.hookOption {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--t2);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
+}
+.hookOption:hover {
+  border-color: var(--accent-line);
+  background: var(--card);
+}
+.hookOption.active {
+  border-color: var(--accent);
+  background: var(--card);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.hookStyleBadge {
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 660;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--subtle);
+  color: var(--t2);
+}
+.hookOption.active .hookStyleBadge {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+}
+.hookOption strong {
+  font-size: 13px;
+  font-weight: 660;
+  line-height: 1.4;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+.hookOption small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--t3);
+  overflow-wrap: anywhere;
+}
+
+/* Execution Blueprint & Checklist */
+.actionBlueprintFold,
+.rankMetaFold,
+.aiHandoffFold,
+.workSignalsFold,
+.filteredSignalsFold {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  min-width: 0;
+}
+.actionBlueprintFold > summary,
+.rankMetaFold > summary,
+.aiHandoffFold > summary,
+.workSignalsFold > summary,
+.filteredSignalsFold > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--t1);
+  padding: 4px 0;
+}
+.aiHandoffPre {
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  max-height: 360px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--t1);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.actionBlueprintFold h4 {
+  margin: 10px 0 5px;
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--accent-ink);
+}
+.actionStepList,
+.assetCheckList {
+  margin: 0;
+  padding-inline-start: 20px;
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--t2);
+}
+
+.executionDualGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 10px;
+  margin: 8px 0 10px;
+}
+.executionPlanBox {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.executionPlanBox h4 {
+  margin: 0 0 7px;
+}
+.sourceExcerptList {
+  display: grid;
+  gap: 8px;
+}
+.sourceExcerptItem {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.sourceExcerptItem p {
+  margin: 5px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+
+/* Topic Card Action Bar & Dark Mode Input Contrast */
+html[data-dm-theme="dark"] .stageMain :is(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select:not(.dm-select__native), textarea),
+html[data-dm-theme="dark"] .stageMain :is(.dmSelect, .dm-select) > .dm-select__button {
+  background-color: var(--bg-elevated);
+  color: var(--t1);
+  border-color: var(--line-strong);
+}
+html[data-dm-theme="dark"] .dm-select__list {
+  background: var(--card);
+  color: var(--t1);
+  border-color: var(--line-strong);
+}
+.readerDaily .stageActionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+/* Daily Work Signal Stream */
+.workSignalList {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.workSignalItem {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.workSignalHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.workSignalHead strong {
+  font-size: 13.5px;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+.workMetricText {
+  font-size: 12px;
+  color: var(--good);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.workTopComments {
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  font-size: 12.5px;
+  color: var(--t2);
+  display: grid;
+  gap: 3px;
+}
+
+/* Library Material Readiness & Engagement Telemetry */
+.lib-material-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.readinessBadge,
+.mediaKindBadge,
+.metricsBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+.readinessBadge.l2 {
+  background: var(--good-bg);
+  color: var(--good);
+  border: 1px solid var(--good-line);
+}
+.readinessBadge.l1 {
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-line);
+}
+.readinessBadge.l0 {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-line);
+}
+.mediaKindBadge {
+  background: var(--subtle);
+  color: var(--t2);
+  border: 1px solid var(--line);
+}
+.metricsBadge {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-line);
+}
+
+/* Publishing Preflight Validator, Smart Markdown Parser & Weekly Cohort Review */
+.publishPreflight {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border-radius: var(--r-card);
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+.preflightHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.preflightHead small {
+  color: var(--t3);
+  font-size: 12px;
+}
+.preflightGrid,
+.parsedSectionsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.preflightItem,
+.parsedPlatformCard {
+  padding: 10px 12px;
+  border-radius: var(--r-ctrl);
+  background: var(--card);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 6px;
+}
+.preflightItem.warn {
+  border-color: var(--warn-line);
+  background: color-mix(in srgb, var(--warn-bg) 45%, var(--card));
+}
+.preflightItem.error {
+  border-color: var(--bad-line);
+  background: color-mix(in srgb, var(--bad-bg) 45%, var(--card));
+}
+.preflightItem p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--t2);
+  line-height: 1.45;
+}
+.preflightItemTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.preflightBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 640;
+}
+.preflightBadge.pass {
+  background: var(--good-bg);
+  color: var(--good);
+  border: 1px solid var(--good-line);
+}
+.preflightBadge.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-line);
+}
+.preflightBadge.error {
+  background: var(--bad-bg);
+  color: var(--bad);
+  border: 1px solid var(--bad-line);
+}
+.preflightAsset {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--r-ctrl);
+  font-size: 12.5px;
+}
+.preflightAsset.pass {
+  background: var(--good-bg);
+  color: var(--good);
+  border: 1px solid var(--good-line);
+}
+.preflightAsset.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-line);
+}
+.publishSmartTools,
+.publishWeeklyFold {
+  margin: 10px 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--r-card);
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+.publishSmartTools > summary,
+.publishWeeklyFold > summary {
+  cursor: pointer;
+  font-weight: 620;
+  color: var(--t1);
+  font-size: 13.5px;
+}
+.publishSmartBody,
+.publishWeeklyBody {
+  margin-top: 12px;
+  display: grid;
+  gap: 12px;
+}
+.publishSmartBody hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+.parsedMeta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--t2);
+  font-weight: 560;
+}
+.parsedBodyPreview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-ctrl);
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  white-space: pre-wrap;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.preflightInlineWarn {
+  margin: 0;
+  font-size: 12px;
+  color: var(--warn);
+}
+.utmLinkRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12.5px;
+}
+.utmLinkRow code {
+  word-break: break-all;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.weeklyKpiLine {
+  margin: 0;
+  font-weight: 620;
+  color: var(--t1);
+  font-variant-numeric: tabular-nums;
+}
+.weeklyInsightBanner {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-ctrl);
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-line);
+  font-size: 13px;
+}
+.weeklyDueBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.weeklyDuePill {
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-line);
+  font-size: 12px;
+}
+.weeklyEpisodes {
+  display: grid;
+  gap: 8px;
+}
+.weeklyEpisodeRow {
+  padding: 10px 12px;
+  border-radius: var(--r-ctrl);
+  background: var(--card);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 4px;
+}
+.weeklyEpisodeRow p {
+  margin: 0;
 }

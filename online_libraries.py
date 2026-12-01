@@ -474,6 +474,10 @@ def mount(app, database, project_settings, insert_run, root=None):
                     "notion_database": "",  # Prevent insert_run's optional outbound snapshot queue.
                     "online_library_partial": result["partial"]}, materials)
                 conn.executemany("INSERT OR REPLACE INTO online_library_fingerprints VALUES(?,?,?)", fingerprints)
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batches'").fetchone():
+                    conn.execute('''INSERT INTO batches(project_id,run_id,name,received,added,updated,duplicates)
+                        VALUES(?,?,?,?,?,?,?)''', (project, run["id"], row["name"], len(result["items"]),
+                        len(materials) - updated, updated, max(0, len(result["items"]) - len(materials))))
             conn.executemany('''INSERT OR REPLACE INTO online_library_body_cache
                 (library_id,page_id,metadata,item,partial) VALUES(?,?,?,?,?)''',
                 [(library_id, entry["page_id"], entry["metadata"],

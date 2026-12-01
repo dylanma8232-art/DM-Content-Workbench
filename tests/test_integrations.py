@@ -232,3 +232,36 @@ class ConnectorTests(WorkbenchFixture):
             self.assertEqual(processed, {payload['preview_id']})
             self.assertEqual([call.kwargs['headers']['Idempotency-Key'] for call in send.call_args_list], [payload['preview_id']] * 2)
             self.assertEqual([row['state'] for row in self.client.get(base + '/webhook-receipts').json()], ['已送达', '送达待核对'])
+
+    def test_feishu_card_push_and_text_fallback(self):
+        from contextlib import nullcontext
+
+        hook = 'https://open.feishu.cn/open-apis/bot/v2/hook/demo-bot'
+        self.client.put('/api/projects/1/connectors/feishu', json={'url': hook}).raise_for_status()
+        sent_payloads = []
+
+        def ok_card(method, url, *, json=None, **kwargs):
+            sent_payloads.append(json)
+            return nullcontext(httpx.Response(200, json={'code': 0, 'msg': 'success'}, request=httpx.Request(method, url)))
+
+        with patch('connections.public_endpoint'), patch('integrations.httpx.stream', side_effect=ok_card):
+            for push_kind in ('test', 'daily_topics', 'weekly_review'):
+                res = self.client.post('/api/projects/1/connectors/feishu/push', json={'kind': push_kind})
+                res.raise_for_status()
+                self.assertEqual(res.json()['mode'], 'interactive')
+        self.assertEqual([p['msg_type'] for p in sent_payloads], ['interactive'] * 3)
+
+        # Verify automatic fallback to plain text when interactive card is rejected by bot settings
+        fallback_calls = []
+
+        def reject_card_then_accept_text(method, url, *, json=None, **kwargs):
+            fallback_calls.append(json)
+            if json.get('msg_type') == 'interactive':
+                return nullcontext(httpx.Response(200, json={'code': 19002, 'msg': 'card disabled'}, request=httpx.Request(method, url)))
+            return nullcontext(httpx.Response(200, json={'code': 0, 'msg': 'ok'}, request=httpx.Request(method, url)))
+
+        with patch('connections.public_endpoint'), patch('integrations.httpx.stream', side_effect=reject_card_then_accept_text):
+            res = self.client.post('/api/projects/1/connectors/feishu/push', json={'kind': 'test'})
+            res.raise_for_status()
+            self.assertEqual(res.json()['mode'], 'text_fallback')
+        self.assertEqual([p['msg_type'] for p in fallback_calls], ['interactive', 'text'])

@@ -4,12 +4,12 @@
   const workspace=element('div','','settingsWorkspace');
   settings.prepend(byId('backFromSettings'));
   const body=element('div','','settingsGroup');
-  const panels=['storageAdvanced','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
+  const panels=['storageAdvanced','notionKbPanel','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
   nav.classList.add('settingsTabs');nav.setAttribute('aria-label','配置分类');
   settings.append(workspace);workspace.append(nav,body);
   for(const panel of panels){panel.classList.add('configSection');body.append(panel);}
   let current='rulesCard';
-  const stages=['cleaningConfig','analysisConfig','topicConfig','writingConfig','archiveConfig'];
+  const stages=['laneConfig','cleaningConfig','analysisConfig','topicConfig','writingConfig','archiveConfig'];
   const narrowRules = matchMedia('(max-width: 700px)');
   let mobileStage = stages[0];
   const scopes=element('p','','configHelp');scopes.setAttribute('role','status');
@@ -33,7 +33,7 @@
       sample.textContent = result.total ? '已配置 ' + result.total + ' 个平台任务。最近的任务：' : '当前项目尚未添加平台任务。';
       for (const task of result.tasks) sample.append(element('span', task.query + ' · 每轮最多 ' + task.limit + ' 条作品 · 每条最多 ' + task.comment_limit + ' 条评论 · ' + (task.minutes ? '每 ' + task.minutes + ' 分钟' : '手动'), 'summaryTask'));
     }).catch(error => { sample.textContent = error.message; });
-    for (const [target, title] of [['cleaningConfig','清洗'], ['analysisConfig','分析'], ['topicConfig','选题']]) {
+    for (const [target, title] of [['laneConfig','项目赛道与定位'], ['cleaningConfig','清洗'], ['analysisConfig','分析'], ['topicConfig','选题'], ['writingConfig','生产']]) {
       const section = element('section');
       section.append(element('h3', title));
       for (const control of byId(target).querySelectorAll('input[name],select[name],textarea[name]')) {
@@ -50,19 +50,20 @@
     root.append(element('p', '项目处理规则保存后用于新批次。要把已有批次按新规则处理，请打开该批次并选择重算。流程助手在领取任务时取得阶段说明。'), edit('查看助手和任务说明', 'stageBots'));
   }
   function open(target=current) {
-    const connector=['reportConnector','draftConnector'].includes(target);
+    const connector=['reportConnector','draftConnector','feishuConnector'].includes(target);
     const node=byId(connector?'thirdParty':target);
     const panel=panels.find(item=>item===node||item.contains(node));
     if(!panel)return false;
     current=target;
     if (target==='projectRuleSummary') ruleSummary();
+    if (target==='notionKbPanel') window.notionKbSettings?.load();
     if (target==='stageBots') window.stageBotSettings?.open(projectId);
     else window.stageBotSettings?.close();
     if (route?.panel === 'settings') recordRoute('settings', {section:target});
     for(const item of panels)item.hidden=item!==panel;
     byId('storageSettings').hidden=false;
     if(connector){
-      byId('connectorKind').value=target==='draftConnector'?'drafts':'reports';
+      byId('connectorKind').value=target==='draftConnector'?'drafts':target==='feishuConnector'?'feishu':'reports';
       showConnectorForm();
     }
     byId('connectorKind').closest('label').hidden=connector;

@@ -13,15 +13,31 @@ function resetConnectorPreview() {
 function showConnectorForm() {
   resetConnectorPreview();
   const kind = byId('connectorKind').value;
-  byId('connectorTitle').textContent=kind==='reports'?'日报导入接口':'审核稿发送接口';
-  byId('connectorPurpose').textContent=kind==='reports'?'从已有统计系统读取粉丝、播放、互动与发布数据，导入后在「账号总览」查看。':'将审核通过的稿件发送给你指定的接收系统。保存配置不会发送，发送前需在稿件中预览并确认。';
+  byId('connectorTitle').textContent = kind === 'reports' ? '日报导入接口' : kind === 'feishu' ? '飞书群机器人通知' : '审核稿发送接口';
+  byId('connectorPurpose').textContent = kind === 'reports'
+    ? '从已有统计系统读取粉丝、播放、互动与发布数据，导入后在「账号总览」查看。'
+    : kind === 'feishu'
+      ? '通过飞书自定义机器人 Webhook 推送今日精选选题短名单、单期复盘与跨平台周报彩色卡片。'
+      : '将审核通过的稿件发送给你指定的接收系统。保存配置不会发送，发送前需在稿件中预览并确认。';
   const config = savedConnectors[kind];
   const fields = byId('connectorForm').elements;
+  fields.url.placeholder = kind === 'feishu'
+    ? 'https://open.feishu.cn/open-apis/bot/v2/hook/…'
+    : kind === 'drafts'
+      ? 'https://api.example.com/webhook'
+      : 'https://api.example.com/reports';
   for (const key of ['url','token_alias','records_path','next_path']) fields[key].value = config?.[key] || '';
   for (const key of Object.keys(reportLabels)) fields['map_' + key].value = config?.mapping?.[key] || key;
   byId('connectorMapping').hidden = kind !== 'reports';
   byId('webhookHelp').hidden = kind !== 'drafts';
+  const feishuHelp = byId('feishuHelp');
+  if (feishuHelp) feishuHelp.hidden = kind !== 'feishu';
   byId('reportConnectActions').hidden = kind !== 'reports';
+  const feishuActions = byId('feishuConnectActions');
+  if (feishuActions) {
+    feishuActions.hidden = kind !== 'feishu';
+    for (const btn of feishuActions.querySelectorAll('button')) btn.disabled = !config;
+  }
   byId('connectorPreview').disabled = !config;
   byId('connectorState').textContent = config ? (config.status || '连接已保存，尚无执行记录') : '尚未配置';
 }
@@ -85,6 +101,19 @@ function initializeConnectors() {
     open.onclick=handle(async()=>{if(id!==projectId)return;if(result.latest)selectReportDay(result.latest);await home();});
     byId('connectorState').append(document.createElement('br'),open);
   });
+
+  const pushFeishu = pushKind => handle(async () => {
+    const id = projectId;
+    const res = await api('/api/projects/' + id + '/connectors/feishu/push', 'POST', {kind: pushKind});
+    if (id === projectId && !byId('settings').hidden) {
+      await loadConnectorSettings();
+      byId('connectorResult').textContent = res.title + '\n' + res.message;
+    }
+    notify(res.message, 'ok');
+  });
+  if (byId('feishuTestBtn')) byId('feishuTestBtn').onclick = pushFeishu('test');
+  if (byId('feishuTopicsBtn')) byId('feishuTopicsBtn').onclick = pushFeishu('daily_topics');
+  if (byId('feishuWeeklyBtn')) byId('feishuWeeklyBtn').onclick = pushFeishu('weekly_review');
 }
 
 function attachDraftWebhook(card, runId, version, approved) {

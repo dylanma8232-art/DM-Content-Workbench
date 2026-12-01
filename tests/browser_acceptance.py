@@ -295,10 +295,12 @@ def verify(page, url, captures):
     expect(account).to_contain_text("阅读手记")
     for platform, account, followers, views in [("bilibili", "阅读手记", 1238, 3240), ("xiaohongshu", "社区观察", 872, 4680)]:
         page.locator("#addReport").click()
+        expect(page.locator("#reportForm")).to_be_visible()
         page.locator(f'#reportForm [data-platform={platform}]').click()
         for key, value in dict(account=account, followers=followers, views=views, engagements=36, published=1).items():
             page.locator(f"#reportForm [name={key}]").fill(str(value))
         page.locator("#reportForm .primary").click()
+        expect(page.locator("#reportForm")).to_be_hidden()
         expect(page.locator("#accountRows")).to_contain_text(account)
     expect(page.locator(".platformCard")).to_have_count(2)
     bilibili = page.locator('.platformCard').filter(has_text='B站')
@@ -522,7 +524,7 @@ def verify(page, url, captures):
     expect(page.locator('#notice')).to_contain_text('已回填 1 条日报')
     page.locator('#projectSettings').click()
     page.locator('a[href="#rulesCard"]').click()
-    expect(page.locator('#rules .stageSettings')).to_have_count(5)
+    expect(page.locator('#rules .stageSettings')).to_have_count(6)
     check_form_layout(page)
     page.locator('#rules [name=dedup_mode]').select_option('similar')
     page.locator('#rules [name=dedup_threshold]').fill('0.9')

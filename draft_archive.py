@@ -263,11 +263,9 @@ def mount(app, database, get_run, project_settings):
                 if (current['project_id'] != project or current_content != content
                         or libraries._load(conn, project, library_id) != target):
                     raise HTTPException(409, '稿件或资料库配置已变化，请重新核对')
-                creating = True
-                remote_id, remote_url = remote.create()
-                state, message = 'sent', '已归档当前审核版本'
-                conn.execute('''UPDATE draft_archives SET state=?,remote_id=?,remote_url=?,message=?,
-                    updated_at=CURRENT_TIMESTAMP WHERE id=?''', (state, remote_id, remote_url, message, receipt_id))
+            creating = True
+            remote_id, remote_url = remote.create()
+            state, message = 'sent', '已归档当前审核版本'
         except HTTPException:
             with database() as conn:
                 conn.execute("UPDATE draft_archives SET state='failed',message='归档校验未通过，请核对版本、字段及写入权限',updated_at=CURRENT_TIMESTAMP WHERE id=?", (receipt_id,))

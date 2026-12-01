@@ -27,7 +27,7 @@ def scan_pdf(content, pages):
         raise HTTPException(503, "扫描 PDF 需要安装 Poppler 与 Tesseract")
     if len(pages) > 20:
         raise HTTPException(422, "单次最多识别 20 张扫描页，请分段导入")
-    language = os.getenv("DM_OCR_LANG", "eng")
+    language = os.getenv("DM_OCR_LANG", "chi_sim+eng")
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "source.pdf"
         target = Path(folder) / "page"

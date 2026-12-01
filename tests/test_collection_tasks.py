@@ -88,7 +88,7 @@ class CollectionTaskTests(PluginCollectionFixture):
     def test_existing_project_db_backfills_its_own_comments_once(self):
         project = self.client.post('/api/projects',json={'name':'第二个项目'}).json()['id']
         tasks = f'/api/projects/{project}/collection-tasks'
-        task = self.client.post(tasks,json=dict(platform='bilibili',mode='topic',query='演示',limit=3,signal_lane='scene')).json()
+        task = self.client.post(tasks,json=dict(platform='bilibili',mode='topic',query='演示',limit=3,signal_lane='ai_material')).json()
         record = dict(external_id='av1',title='示例',body='正文',author='作者',url='https://www.bilibili.com/video/av1',reader_comments=[dict(quote='旧评论')])
         path = tasks+'/'+str(task['id'])
         self.collect(path,[record])
@@ -98,7 +98,7 @@ class CollectionTaskTests(PluginCollectionFixture):
             with app.database() as conn:
                 app.initialize(conn)
                 self.assertEqual([tuple(row) for row in conn.execute('SELECT project,lane,quote FROM collection_comments')],
-                                 [(project,'scene','旧评论')])
+                                 [(project,'ai_material','旧评论')])
         feedback = self.collect(path,[record])['comment_feedback'][0]
         self.assertEqual((feedback['new'],feedback['seen']),(0,1))
 
@@ -168,30 +168,30 @@ class CollectionTaskTests(PluginCollectionFixture):
             lanes = dict(conn.execute('SELECT id,signal_lane FROM collection_tasks'))
             self.assertEqual(lanes[topic['id']], 'trend')
             self.assertEqual(lanes[account['id']], 'peer')
-            conn.execute("UPDATE collection_tasks SET signal_lane='scene' WHERE id=?", (account['id'],))
+            conn.execute("UPDATE collection_tasks SET signal_lane='ai_material' WHERE id=?", (account['id'],))
             app.collection_tasks.initialize(conn)
-        self.assertEqual(self.client.get(f"{self.base}/{account['id']}").json()['signal_lane'], 'scene')
+        self.assertEqual(self.client.get(f"{self.base}/{account['id']}").json()['signal_lane'], 'ai_material')
 
     def test_signal_lane_settings_and_reader_comment_ingestion(self):
         self.assertEqual(self.task()['signal_lane'], 'trend')
         self.assertEqual(self.task(mode='account', query='123')['signal_lane'], 'peer')
-        task = self.task(signal_lane='scene')
+        task = self.task(signal_lane='ai_material')
         path = f"{self.base}/{task['id']}"
         settings = {'limit': 4, 'minutes': 0}
-        self.assertEqual(self.client.put(path, json=settings).json()['signal_lane'], 'scene')
+        self.assertEqual(self.client.put(path, json=settings).json()['signal_lane'], 'ai_material')
         item = dict(external_id='av1', title='原作', body='正文', author='作者', url='https://www.bilibili.com/video/av1')
-        for lane in ('scene', 'own'):
+        for lane in ('ai_material', 'own'):
             response = self.client.put(path, json=settings | {'signal_lane': lane})
             self.assertEqual(response.json()['signal_lane'], lane)
             comment = {'quote': '怎么修改字幕？', 'reader': lane}
             self.collect(path, [dict(item, reader_comments=[comment])])
         with app.database() as conn:
             self.assertEqual(dict(conn.execute('SELECT reader,lane FROM reader_signals WHERE project=1')),
-                             {'scene': 'scene', 'own': 'own'})
+                             {'ai_material': 'ai_material', 'own': 'own'})
         self.assertEqual(self.client.put(path, json=settings | {'signal_lane': None}).json()['signal_lane'], 'trend')
-        self.assertEqual(self.client.put(path, json=settings | {'signal_lane': 'other'}).status_code, 422)
+        self.assertEqual(self.client.put(path, json=settings | {'signal_lane': 'scene'}).status_code, 422)
         self.assertEqual(self.client.post(self.base, json=dict(platform='x', mode='topic', query='AI', limit=5,
-                                                               signal_lane='other')).status_code, 422)
+                                                               signal_lane='scene')).status_code, 422)
 
     def test_topic_author_discovery_counts_distinct_saved_works(self):
         topic = self.task()
@@ -342,3 +342,43 @@ class CollectionTaskTests(PluginCollectionFixture):
         self.assertEqual((result['skipped_quality'],result['source_duplicates'],result['batch_partial'],result['imported']),(1,0,0,0))
         self.assertIsNone(result['run_id'])
         self.assertTrue(self.client.get(path).json()['message'])
+
+    def test_ai_material_lane_metrics_library_readiness_and_x_article(self):
+        import connections
+        article = {
+            'title': 'Six Bots Workflow',
+            'blocks': [
+                {'type': 'header-two', 'text': 'Architecture'},
+                {'type': 'unstyled', 'text': 'Every morning three collectors scan pain points.'},
+                {'type': 'atomic', 'entityRanges': [{'key': 0}]},
+            ],
+            'entityMap': [{'key': '0', 'value': {'data': {'markdown': '```yaml\ncron: 08:00\n```'}}}],
+        }
+        art_title, rendered, _ = connections._x_article_body(article)
+        self.assertEqual(art_title, 'Six Bots Workflow')
+        self.assertIn('## Architecture', rendered)
+        self.assertIn('cron: 08:00', rendered)
+
+        task = self.task(platform='x', mode='topic', query='AI Agent', signal_lane='ai_material')
+        self.assertEqual(task['signal_lane'], 'ai_material')
+        path = f"{self.base}/{task['id']}"
+        item = {
+            'external_id': '998877',
+            'title': 'AI Agent 实测拆解',
+            'body': '完整展示多步自动化脚本与成本对比。',
+            'author': 'BuilderX',
+            'url': 'https://x.com/BuilderX/status/998877',
+            'content_level': 'detail_text',
+            'metrics': {'likes': 1250, 'collects': 640, 'comments': 48, 'shares': 210, 'views': 54000},
+            'comment_read_status': 'read',
+            'reader_comments': [{'reader': 'dev1', 'quote': '请问本地跑这套脚本需要多少显存？'}],
+        }
+        receipt = self.collect(path, [item])
+        self.assertEqual(receipt['reader_signals_added'], 1)
+        self.assertEqual(receipt['comment_feedback'][0]['count'], 1)
+        lib = self.client.get('/api/projects/1/library/materials').json()['items'][0]
+        self.assertEqual(lib['metrics']['likes'], 1250)
+        self.assertEqual(lib['readiness'], 'L2')
+        signals = self.client.get('/api/projects/1/signals').json()
+        self.assertEqual(len(signals['work_signals']), 1)
+        self.assertEqual(signals['work_signals'][0]['lane'], 'ai_material')

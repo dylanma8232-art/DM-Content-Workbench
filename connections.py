@@ -147,6 +147,58 @@ def webpage(url):
     ]
 
 
+def _x_article_body(article):
+    if not isinstance(article, dict):
+        return '', '', []
+    title = str(article.get('title') or '').strip()
+    content = article.get('content') if isinstance(article.get('content'), dict) else article
+    blocks = content.get('blocks') if isinstance(content.get('blocks'), list) else []
+    raw_map = content.get('entityMap')
+    entities = {}
+    if isinstance(raw_map, dict):
+        entities = {str(k): v.get('value', v) if isinstance(v, dict) else {} for k, v in raw_map.items()}
+    elif isinstance(raw_map, list):
+        for idx, entry in enumerate(raw_map):
+            if isinstance(entry, dict):
+                key = str(entry.get('key', idx))
+                entities[key] = entry.get('value', entry) if isinstance(entry.get('value'), dict) else entry
+    lines = []
+    for block in blocks[:1000]:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get('type') or 'unstyled')
+        text = str(block.get('text') or '').strip()
+        if btype == 'atomic':
+            for er in block.get('entityRanges') or []:
+                if isinstance(er, dict):
+                    ent = entities.get(str(er.get('key')), {})
+                    data = ent.get('data') if isinstance(ent, dict) and isinstance(ent.get('data'), dict) else {}
+                    md = data.get('markdown') or data.get('code') or ''
+                    if isinstance(md, str) and md.strip():
+                        lines.append(md.strip())
+            continue
+        if not text:
+            continue
+        if 'header' in btype:
+            lines.append('## ' + text)
+        elif btype == 'ordered-list-item':
+            lines.append('1. ' + text)
+        elif 'list-item' in btype:
+            lines.append('- ' + text)
+        elif btype == 'blockquote':
+            lines.append('> ' + text)
+        else:
+            lines.append(text)
+    media = []
+    cover = ((article.get('cover_media') or {}).get('media_info') or {}).get('original_img_url')
+    if isinstance(cover, str) and cover.startswith('https://'):
+        media.append({'type': 'photo', 'url': cover})
+    body = '\n\n'.join(lines)
+    if title and body and not body.startswith('# ' + title):
+        body = f'# {title}\n\n{body}'
+    return title, body, media
+
+
 def single_link(url):
     try:
         parsed = urlparse(url.strip())
@@ -176,12 +228,31 @@ def single_link(url):
             raise ValueError()
         media = [{'type': item.get('type'), 'url': item['url']} for item in (post.get('media') or {}).get('all', [])
                  if isinstance(item, dict) and isinstance(item.get('url'), str) and item['url'].startswith('https://')]
+        art_title, art_body, art_media = _x_article_body(post.get('article'))
+        if art_body.strip():
+            lead = body.strip()
+            if lead and not re.fullmatch(r'https://(?:x\.com|twitter\.com)/i/article/\d+/?', lead):
+                body = lead + '\n\n' + art_body
+            else:
+                body = art_body
+            existing_urls = {m['url'] for m in media}
+            media.extend(m for m in art_media if m['url'] not in existing_urls)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise HTTPException(422, '未能取得这条公开帖子的完整记录') from exc
     if not body.strip():
         raise HTTPException(422, '这条帖子没有可导入的文字正文')
-    return {'title': body.splitlines()[0][:100] or author, 'body': body, 'author': '@' + author,
-            'url': f'https://x.com/{author}/status/{post_id}', 'media': media}
+    title = art_title[:120] if art_title else (body.splitlines()[0].lstrip('# ').strip()[:100] or author)
+    result = {'title': title, 'body': body, 'author': '@' + author,
+              'url': f'https://x.com/{author}/status/{post_id}', 'media': media}
+    metrics = {}
+    for src_key, dst_key in (('likes', 'likes'), ('bookmarks', 'collects'), ('replies', 'comments'),
+                             ('retweets', 'shares'), ('views', 'views')):
+        val = post.get(src_key)
+        if type(val) is int and val >= 0:
+            metrics[dst_key] = val
+    if metrics:
+        result['metrics'] = metrics
+    return result
 
 
 def api_value(data, path):

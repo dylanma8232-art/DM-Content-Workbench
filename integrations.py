@@ -12,9 +12,80 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool, ValidationError
 
 import connections
+import publishing
+import reader_signals
 
-Kind = Literal["reports", "drafts"]
+Kind = Literal["reports", "drafts", "feishu"]
 KEYS = ("platform", "account", "day", "followers", "views", "engagements", "published")
+
+
+class FeishuPushForm(BaseModel):
+    kind: Literal["test", "daily_topics", "weekly_review", "post_review"] = "test"
+    post_id: int | None = Field(default=None, ge=1)
+    days: int = Field(default=7, ge=1, le=90)
+
+
+def build_feishu_card_payload(title: str, markdown_body: str, color: str = "blue") -> dict:
+    blocks = [chunk.strip() for chunk in (markdown_body or "").split("\n---\n") if chunk.strip()]
+    elements = []
+    for idx, block in enumerate(blocks):
+        if idx > 0:
+            elements.append({"tag": "hr"})
+        elements.append({"tag": "markdown", "content": block})
+    if not elements:
+        elements.append({"tag": "markdown", "content": "（无内容）"})
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": title[:120]},
+                "template": color if color in {"blue", "green", "orange", "red", "wathet", "turquoise"} else "blue",
+            },
+            "elements": elements,
+        },
+    }
+
+
+def send_feishu_webhook(url: str, title: str, markdown_body: str, *, color: str = "blue", token_alias: str = "") -> dict:
+    connections.public_endpoint(url)
+    headers = connections.api_headers(token_alias) or {}
+    card_payload = build_feishu_card_payload(title, markdown_body, color=color)
+
+    def _post_json(payload: dict) -> tuple[int, dict | None]:
+        with httpx.stream(
+            "POST",
+            url,
+            json=payload,
+            headers=headers,
+            timeout=12,
+            follow_redirects=False,
+        ) as response:
+            response.raise_for_status()
+            raw = b"".join(response.iter_bytes())
+            try:
+                parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+            except ValueError:
+                parsed = None
+            return response.status_code, parsed if isinstance(parsed, dict) else None
+
+    try:
+        status_code, data = _post_json(card_payload)
+        bot_code = data.get("code", data.get("StatusCode", 0)) if data is not None else 0
+        if bot_code in (0, None):
+            return {"mode": "interactive", "status_code": status_code, "message": "已发送飞书彩色卡片通知"}
+        # Fallback to plain text message if custom bot rejects interactive card format
+        text_payload = {"msg_type": "text", "content": {"text": f"{title}\n\n{markdown_body}"[:4000]}}
+        status_code, text_data = _post_json(text_payload)
+        text_code = text_data.get("code", text_data.get("StatusCode", 0)) if text_data is not None else 0
+        if text_code not in (0, None):
+            msg = (text_data or {}).get("msg") or f"code={text_code}"
+            raise HTTPException(502, f"飞书机器人返回错误：{msg}")
+        return {"mode": "text_fallback", "status_code": status_code, "message": "卡片受限，已自动降级为纯文本送达飞书"}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502, f"飞书接收端返回 HTTP {exc.response.status_code}") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "飞书通知网络请求失败，请检查机器人 Webhook 地址") from exc
 
 
 class Connector(BaseModel):
@@ -373,3 +444,101 @@ def mount(app, database, project_settings, account_day, write_account_day, get_r
         if not sent:
             raise HTTPException(502, message)
         return {"message": message}
+
+    @app.post("/api/projects/{project}/connectors/feishu/push")
+    def push_feishu(project: int, form: FeishuPushForm):
+        with database() as conn:
+            settings = project_settings(conn, project)
+            config = config_for(conn, project, "feishu")
+            proj_row = conn.execute("SELECT name FROM projects WHERE id=?", (project,)).fetchone()
+            proj_name = proj_row["name"] if proj_row else f"项目 #{project}"
+            today = datetime.now(UTC).strftime("%Y-%m-%d")
+
+            if form.kind == "test":
+                title = f"🟢 工作台飞书通知已连通 · {proj_name}"
+                color = "green"
+                body = (
+                    f"**项目**：{proj_name}\n"
+                    f"**时间**：{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}\n"
+                    "---\n"
+                    "后续可在「选题库」一键推送今日精选短名单，或在「发布台」推送第 1/3/7 天单期复盘与跨平台周报卡片。"
+                )
+            elif form.kind == "daily_topics":
+                board_data = reader_signals.board(conn, project, today, settings)
+                shortlist = board_data.get("shortlist") or []
+                locked = board_data.get("locked")
+                title = f"📋 今日精选选题短名单 · {proj_name}（{today}）"
+                color = "blue"
+                chunks = []
+                if locked:
+                    chunks.append(f"🔒 **今日已锁选题**：{locked['problem']}")
+                if not shortlist:
+                    chunks.append("当前滚动窗口内暂无候选选题，请先通过四维采集或导入补充作品与评论信号。")
+                for idx, item in enumerate(shortlist, 1):
+                    plan = item.get("action_plan") or {}
+                    viability = (plan.get("viability") or {}).get("label") or "待评估"
+                    pillar = plan.get("pillar") or "通用栏目"
+                    what_to_do = plan.get("what_to_do") or item.get("payoff") or ""
+                    chunks.append(
+                        f"**{idx}. {item['problem']}**\n"
+                        f"栏目：`{pillar}` ｜ 诊断：{viability} ｜ 依据：{len(item.get('evidence') or [])} 条\n"
+                        f"切入建议：{item.get('hook') or '直击痛点开场'}\n"
+                        f"核心表达：{what_to_do}"
+                    )
+                body = "\n---\n".join(chunks)
+            elif form.kind == "post_review" and form.post_id is not None:
+                posts = publishing.load_posts(conn, project, form.post_id)
+                if not posts:
+                    raise HTTPException(404, "找不到该发布任务")
+                post = posts[0]
+                title = f"📊 单期发布与复盘快报 · 《{post['title'][:36]}》"
+                color = "wathet"
+                lines = []
+                for t in post["targets"]:
+                    pname = publishing.PLATFORM_LABELS.get(t["platform"], t["platform"])
+                    st = {"published": "已发布", "pending": "待发布", "failed": "失败"}.get(t["status"], t["status"])
+                    metrics = t.get("metrics") or []
+                    if metrics:
+                        m = metrics[-1]
+                        rate = f"{round(m['engagements'] / m['views'] * 100, 2)}%" if m["views"] > 0 else "—"
+                        lines.append(f"- **{pname} · {t['account']}**（{st}）：播放/阅读 `{m['views']}`，互动 `{m['engagements']}`（互动率 {rate}）")
+                    else:
+                        lines.append(f"- **{pname} · {t['account']}**（{st}）：暂无作品表现采样")
+                body = "\n".join(lines) or "暂无目标账号记录"
+            else:
+                report = publishing.compute_weekly_review(conn, project, days=form.days)
+                title = f"📈 近 {report['days']} 天跨平台复盘周报 · {proj_name}"
+                color = "orange" if report["due_checkpoints"] else "green"
+                rate_str = f"{report['overall_engagement_rate']}%" if report["overall_engagement_rate"] is not None else "—"
+                head = (
+                    f"**已发作品**：{report['published_posts']} 期 ｜ "
+                    f"**累计播放/阅读**：{report['total_views']} ｜ "
+                    f"**累计互动**：{report['total_engagements']}（综合互动率 {rate_str}）\n"
+                    f"**核心洞察**：{report['insight']}"
+                )
+                plat_lines = [
+                    f"- **{p['name']}**：{p['works']} 篇，播放 `{p['views']}`（占 {p['share_pct']}%），互动率 `{p['engagement_rate']}%`"
+                    for p in report["by_platform"]
+                ]
+                due_lines = [
+                    f"- 《{d['title'][:20]}》 {d['platform_name']}·{d['account']} 待补 {'/'.join(d['missing'])} 采样"
+                    for d in report["due_checkpoints"][:5]
+                ]
+                chunks = [head]
+                if plat_lines:
+                    chunks.append("**各平台表现分布**\n" + "\n".join(plat_lines))
+                if due_lines:
+                    chunks.append("⏰ **待回填第 1/3/7 天复盘窗口**\n" + "\n".join(due_lines))
+                body = "\n---\n".join(chunks)
+
+        try:
+            result = send_feishu_webhook(
+                config.url, title, body, color=color, token_alias=config.token_alias
+            )
+            with database() as conn:
+                status(conn, project, "feishu", config, result["message"])
+            return {**result, "title": title}
+        except HTTPException as exc:
+            with database() as conn:
+                status(conn, project, "feishu", config, str(exc.detail))
+            raise

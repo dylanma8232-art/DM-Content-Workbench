@@ -25,6 +25,26 @@ class LocalDeploymentTests(unittest.TestCase):
             self.assertIn('--no-proxy-headers', command)
 
     def test_docker_entrypoint_preserves_direct_peer(self):
-        dockerfile = (launcher.ROOT / 'Dockerfile').read_text()
+        dockerfile = (launcher.ROOT / 'Dockerfile').read_text(encoding='utf-8')
         command = next(line[4:] for line in dockerfile.splitlines() if line.startswith('CMD '))
         self.assertIn('--no-proxy-headers', json.loads(command))
+
+    def test_cloud_allowed_hosts_and_basic_auth_guard(self):
+        import os
+        from fastapi.testclient import TestClient
+        import app as workbench_app
+
+        client = TestClient(workbench_app.app)
+        # Unlisted domain is rejected by default
+        self.assertEqual(client.get('/api/projects', headers={'host': 'cloud.example.com'}).status_code, 400)
+
+        with patch.dict(os.environ, {'DM_ALLOWED_HOSTS': 'cloud.example.com', 'DM_BASIC_AUTH': 'creator:secret123'}):
+            # Health endpoint remains reachable for container healthchecks
+            self.assertEqual(client.get('/health', headers={'host': '127.0.0.1:8765'}).status_code, 200)
+            # Domain accepted, but requires Basic Auth
+            res_unauth = client.get('/api/projects', headers={'host': 'cloud.example.com'})
+            self.assertEqual(res_unauth.status_code, 401)
+            res_wrong = client.get('/api/projects', headers={'host': 'cloud.example.com'}, auth=('creator', 'wrong'))
+            self.assertEqual(res_wrong.status_code, 401)
+            res_ok = client.get('/api/projects', headers={'host': 'cloud.example.com'}, auth=('creator', 'secret123'))
+            self.assertEqual(res_ok.status_code, 200)

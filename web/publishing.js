@@ -78,6 +78,372 @@
     page.requestId = null;
     saveDraft(page, filesChanged);
     preparationSummary(page);
+    renderPreflight(page, filesChanged);
+  }
+
+  const LEAD_TERMS = ['微信号', '加微', '加V', '加v', '+V', '+v', '私信我', '私信领', '私信发', '评论区扣', '评论区领', '去主页看', '主页置顶', '个人简介领', '扫码领'];
+  const EXT_URL_RE = /https?:\/\/\S+|(?<![@\w])(?:[a-z0-9-]+\.)+(?:com|cn|net|org|io|ai|me|cc|tv)(?:\/\S*)?/i;
+
+  function xWeightedLength(text) {
+    const cleaned = String(text || '').replace(/https?:\/\/\S+/g, 'x'.repeat(23));
+    let total = 0;
+    for (const ch of cleaned) total += ch.codePointAt(0) > 0x10ff ? 2 : 1;
+    return total;
+  }
+
+  async function inspectMp4File(file) {
+    const lower = (file?.name || '').toLowerCase();
+    if (!/\.(mp4|mov|m4v)$/.test(lower) || !file.size) return null;
+    let offset = 0;
+    const atoms = {};
+    let guard = 0;
+    while (offset + 8 <= file.size && guard++ < 64) {
+      const buf = await file.slice(offset, Math.min(file.size, offset + 16)).arrayBuffer();
+      if (buf.byteLength < 8) break;
+      const dv = new DataView(buf);
+      let size = dv.getUint32(0, false);
+      const name = String.fromCharCode(dv.getUint8(4), dv.getUint8(5), dv.getUint8(6), dv.getUint8(7));
+      let header = 8;
+      if (size === 1) {
+        if (buf.byteLength < 16) break;
+        const hi = dv.getUint32(8, false);
+        const lo = dv.getUint32(12, false);
+        size = hi * 4294967296 + lo;
+        header = 16;
+      } else if (size === 0) {
+        if (!(name in atoms)) atoms[name] = offset;
+        break;
+      }
+      if (size < header) break;
+      if (!(name in atoms)) atoms[name] = offset;
+      offset += size;
+    }
+    if (!('moov' in atoms) && !('mdat' in atoms)) return null;
+    const faststart = 'moov' in atoms && (!('mdat' in atoms) || atoms.moov < atoms.mdat);
+    return {
+      name: file.name,
+      faststart,
+      warning: faststart
+        ? ''
+        : '未开启 faststart（mdat 在 moov 前），小红书易报「无视频流信息」、抖音易卡上传；建议执行：ffmpeg -i input.mp4 -c copy -movflags +faststart output.mp4'
+    };
+  }
+
+  async function renderPreflight(page, filesChanged = false) {
+    if (!page.preflightBox) return;
+    const title = page.form.elements.title.value.trim();
+    const body = (page.draft?.body ?? page.form.elements.body.value).trim();
+    const files = Array.from(page.form.elements.files.files || []);
+    if (!title && !body && !files.length) {
+      page.preflightBox.hidden = true;
+      page.preflightBox.replaceChildren();
+      return;
+    }
+    if (filesChanged || !page.mp4Checks) {
+      page.mp4Checks = (await Promise.all(files.map(file => inspectMp4File(file).catch(() => null)))).filter(Boolean);
+    }
+    const selectedPlatforms = [...new Set(targetsOf(page).map(t => t.platform).filter(Boolean))];
+    const chosen = selectedPlatforms.length ? selectedPlatforms : ['xiaohongshu', 'bilibili', 'douyin', 'x'];
+    const combined = (title + '\n' + body).trim();
+    const hasUrl = EXT_URL_RE.test(body);
+    const leadHits = LEAD_TERMS.filter(term => combined.toLowerCase().includes(term.toLowerCase()));
+    const tagCount = (body.match(/#([^\s#]{1,40})/g) || []).length;
+
+    const checks = chosen.map(pid => {
+      const pMeta = page.platforms.find(p => p.id === pid);
+      const label = pMeta?.name || {xiaohongshu: '小红书', bilibili: 'B站', douyin: '抖音', instagram: 'Instagram', tiktok: 'TikTok', x: 'X'}[pid] || pid;
+      const issues = [];
+      let level = 'pass';
+      const flag = (lvl, msg) => {
+        issues.push(msg);
+        if (lvl === 'error' || (lvl === 'warn' && level === 'pass')) level = lvl;
+      };
+      if (pid === 'xiaohongshu') {
+        if (title.length > 20) flag('error', `标题 ${title.length}/20 字超限`);
+        if (body.length > 1000) flag('error', `正文 ${body.length}/1000 字超限`);
+        if (hasUrl) flag('warn', '含外链（易触发仅自己可见或限流）');
+        if (leadHits.length) flag('warn', `含导流词「${leadHits.slice(0, 3).join('、')}」`);
+        if (!issues.length) issues.push(`标题 ${title.length}/20 字 · 禁外链合规 · 建议配 3:4 竖版封面`);
+      } else if (pid === 'douyin') {
+        if (title.length > 30) flag('error', `标题 ${title.length}/30 字超限`);
+        if (tagCount > 5) flag('warn', `话题 ${tagCount}/5 个超上限`);
+        if (hasUrl || leadHits.length) flag('warn', '含外链或私域导流敏感词');
+        if (!issues.length) issues.push(`标题 ${title.length}/30 字 · 话题 ${tagCount}/5 · 建议 3:4 + 4:3 双封面`);
+      } else if (pid === 'bilibili') {
+        if (title.length > 80) flag('error', `标题 ${title.length}/80 字超限`);
+        if (body.length > 2000) flag('error', `简介 ${body.length}/2000 字超限`);
+        if (!issues.length) issues.push(`标题 ${title.length}/80 字 · 允许放 UTM 追踪外链 · 建议 4:3/16:9 横版封面`);
+      } else if (pid === 'x') {
+        const w = xWeightedLength(body.startsWith(title) ? body : combined);
+        if (w > 280) flag('warn', `权重 ${w}/280（非蓝标需精简或拆 Thread）`);
+        else issues.push(`权重 ${w}/280 · 支持附带 utm_source=x 外链`);
+      } else if (pid === 'instagram') {
+        if (body.length > 2200) flag('error', `配文 ${body.length}/2200 字超限`);
+        if (tagCount > 30) flag('error', `标签 ${tagCount}/30 个超限`);
+        if (hasUrl) flag('warn', '贴文内网址不可点击，请引导主页 Bio');
+        if (!issues.length) issues.push(`配文 ${body.length}/2200 字 · 标签 ${tagCount}/30`);
+      } else if (pid === 'tiktok') {
+        if (body.length > 2200) flag('error', `配文 ${body.length}/2200 字超限`);
+        if (tagCount > 8) flag('warn', `标签 ${tagCount} 个偏多（建议 3–6 个）`);
+        if (!issues.length) issues.push(`配文 ${body.length}/2200 字 · 标签 ${tagCount} 个`);
+      }
+      return {pid, label, level, summary: issues.join('；')};
+    });
+
+    const box = page.preflightBox;
+    box.hidden = false;
+    box.replaceChildren();
+    const head = element('div', '', 'preflightHead');
+    head.append(
+      element('strong', selectedPlatforms.length ? '所选平台发布合规与防限流预检' : '主流平台合规预检（选择下方发布平台后按目标精准校核）'),
+      element('small', '国内平台建议人工核对后手点最终发布')
+    );
+    const list = element('div', '', 'preflightGrid');
+    for (const item of checks) {
+      const card = element('div', '', 'preflightItem ' + item.level);
+      const badgeText = item.level === 'error' ? '需修改' : item.level === 'warn' ? '防限流预警' : '合规通过';
+      const top = element('div', '', 'preflightItemTop');
+      top.append(element('strong', item.label), element('span', badgeText, 'preflightBadge ' + item.level));
+      card.append(top, element('p', item.summary));
+      list.append(card);
+    }
+    box.append(head, list);
+
+    for (const mp4 of page.mp4Checks || []) {
+      const note = element('p', mp4.faststart
+        ? `视频检查通过（${mp4.name}）：moov 索引位于文件头，支持流式快速上传。`
+        : `视频预检预警（${mp4.name}）：${mp4.warning}`, 'preflightAsset ' + (mp4.faststart ? 'pass' : 'warn'));
+      box.append(note);
+    }
+  }
+
+  function buildSmartTools(page) {
+    const drawer = element('details', '', 'publishSmartTools');
+    drawer.append(element('summary', '多平台差异化文案一键解析 & 渠道 UTM 追踪链接生成（选填工具）'));
+    const wrap = element('div', '', 'publishSmartBody');
+
+    const mdArea = element('textarea');
+    mdArea.rows = 5;
+    mdArea.dataset.helper = '1';
+    mdArea.placeholder = '粘贴下游 AI 生成的多平台文案（含 ## 小红书、## 抖音、## B站、## X 等二级标题段落），一键拆解并校核字数与违禁词…';
+    const mdLabel = element('label', '粘贴多平台 Markdown 文案');
+    mdLabel.append(mdArea);
+    const parseBtn = button('解析各平台文案并校核', async () => {
+      const raw = mdArea.value.trim();
+      if (!raw) return notify('请先粘贴包含 ## 平台名 的 Markdown 文案');
+      parseBtn.disabled = true;
+      try {
+        const res = await api(page.base + '/parse-markdown', 'POST', {markdown: raw});
+        mdResult.replaceChildren();
+        if (!res.sections?.length) {
+          mdResult.append(element('p', '未识别到 ## 小红书 / ## 抖音 / ## B站 / ## X 等平台分段标题。', 'fieldHelp'));
+          return;
+        }
+        const applyTargetsBtn = button('按已识别平台自动添加目标槽位', () => {
+          const supported = res.sections.filter(s => s.supported_target);
+          if (!supported.length) return;
+          const existing = new Set(targetsOf(page).map(t => t.platform).filter(Boolean));
+          for (const sec of supported) {
+            if (existing.has(sec.platform)) continue;
+            const emptyRow = Array.from(page.accounts.children).find(r => !r.querySelector('input[type=radio]:checked'));
+            if (emptyRow) {
+              const radio = emptyRow.querySelector(`input[type=radio][value="${sec.platform}"]`);
+              if (radio) {
+                radio.checked = true;
+                radio.closest('fieldset').onchange();
+              }
+            } else {
+              addAccount(page, {platform: sec.platform, account: ''});
+            }
+            existing.add(sec.platform);
+          }
+          edited(page);
+          notify('已同步添加对应平台目标，请确认或填写各平台账号名。', 'info');
+        }, 'secondary');
+        mdResult.append(applyTargetsBtn);
+
+        const grid = element('div', '', 'parsedSectionsGrid');
+        for (const sec of res.sections) {
+          const card = element('div', '', 'parsedPlatformCard');
+          const vStatus = sec.validation?.status || 'pass';
+          const badge = vStatus === 'error' ? '超限需改' : vStatus === 'warn' ? '限流预警' : '合规';
+          const top = element('div', '', 'preflightItemTop');
+          top.append(element('strong', sec.name), element('span', badge, 'preflightBadge ' + vStatus));
+          const meta = element('p', `标题：${sec.title || '（未单列）'}`, 'parsedMeta');
+          const preview = element('pre', sec.body, 'parsedBodyPreview');
+          const warnLines = [...(sec.validation?.errors || []), ...(sec.validation?.warnings || [])];
+          const bar = element('div', '', 'formActions');
+          if (!page.draft) {
+            bar.append(button('填入上方主表单', () => {
+              page.form.elements.title.value = (sec.title || res.master_title || '').slice(0, 200);
+              page.form.elements.body.value = sec.body;
+              edited(page);
+              notify(`已将 ${sec.name} 版本填入表单`, 'info');
+            }, 'secondary'));
+          }
+          bar.append(copyButton(page, `复制${sec.name}文案`, `${sec.title ? sec.title + '\n\n' : ''}${sec.body}`));
+          card.append(top, meta);
+          if (warnLines.length) card.append(element('p', warnLines.join('；'), 'preflightInlineWarn'));
+          card.append(preview, bar);
+          grid.append(card);
+        }
+        mdResult.append(grid);
+      } catch (err) {
+        notify(err.message);
+      } finally {
+        parseBtn.disabled = false;
+      }
+    }, 'secondary');
+    const mdResult = element('div', '', 'smartToolOutput');
+
+    const utmRow = element('div', '', 'pair');
+    const utmUrl = element('input');
+    utmUrl.type = 'url';
+    utmUrl.dataset.helper = '1';
+    utmUrl.placeholder = 'https://example.com/你的落地页或开源仓库';
+    const utmCamp = element('input');
+    utmCamp.type = 'text';
+    utmCamp.maxLength = 80;
+    utmCamp.dataset.helper = '1';
+    utmCamp.placeholder = '选填：本期活动标识（默认取标题）';
+    const l1 = element('label', '引流目标网址（仅用于允许外链的平台）');
+    l1.append(utmUrl);
+    const l2 = element('label', 'utm_campaign 追踪标识');
+    l2.append(utmCamp);
+    utmRow.append(l1, l2);
+    const utmResult = element('div', '', 'smartToolOutput');
+    const utmBtn = button('生成分平台 UTM 追踪链接', async () => {
+      const rawUrl = utmUrl.value.trim();
+      if (!rawUrl) return notify('请先填写需要追踪的 https:// 网址');
+      utmBtn.disabled = true;
+      try {
+        const chosen = [...new Set(targetsOf(page).map(t => t.platform).filter(Boolean))];
+        const res = await api(page.base + '/validate', 'POST', {
+          title: page.form.elements.title.value,
+          body: page.form.elements.body.value,
+          platforms: chosen.length ? chosen : ['bilibili', 'x', 'xiaohongshu', 'douyin'],
+          utm_base_url: rawUrl,
+          utm_campaign: utmCamp.value.trim() || page.form.elements.title.value.trim() || 'episode'
+        });
+        utmResult.replaceChildren();
+        for (const item of res.utm_links || []) {
+          const line = element('div', '', 'utmLinkRow');
+          if (item.allow_link) {
+            line.append(
+              element('strong', item.name + '（可放外链）：'),
+              element('code', item.url),
+              copyButton(page, '复制链接', item.url)
+            );
+          } else {
+            line.append(element('strong', item.name + '：'), element('span', item.tip, 'preflightInlineWarn'));
+          }
+          utmResult.append(line);
+        }
+      } catch (err) {
+        notify(err.message);
+      } finally {
+        utmBtn.disabled = false;
+      }
+    }, 'ghost');
+
+    wrap.append(mdLabel, parseBtn, mdResult, element('hr'), utmRow, utmBtn, utmResult);
+    drawer.append(wrap);
+    return drawer;
+  }
+
+  function ensureWeeklyReviewPanel(page) {
+    const queue = byId('publishQueue');
+    let fold = byId('publishWeeklyReview');
+    if (!fold) {
+      fold = element('details', '', 'publishWeeklyFold');
+      fold.id = 'publishWeeklyReview';
+      fold.append(element('summary', '跨平台复盘洞察 · 第 1 / 3 / 7 天同龄对比与周报'), element('div', '', 'publishWeeklyBody'));
+      posts.before(fold);
+    }
+    const body = fold.querySelector('.publishWeeklyBody');
+    let activeDays = 7;
+
+    async function loadWeekly(days = activeDays) {
+      activeDays = days;
+      body.textContent = '正在汇总跨平台复盘数据…';
+      try {
+        const report = await api(page.base + '/weekly-review?days=' + days);
+        if (!current(page)) return;
+        body.replaceChildren();
+        const toolbar = element('div', '', 'formActions');
+        for (const d of [7, 30]) {
+          toolbar.append(button(`近 ${d} 天`, () => loadWeekly(d), d === days ? 'secondary' : 'ghost'));
+        }
+        toolbar.append(button('推送复盘周报到飞书', handle(async () => {
+          try {
+            const pushed = await api('/api/projects/' + page.project + '/connectors/feishu/push', 'POST', {kind: 'weekly_review', days});
+            notify(pushed.message, 'ok');
+          } catch (err) {
+            if (String(err.message || '').includes('保存接口配置') && typeof openConfigSection === 'function') {
+              notify('请先在第三方连接中配置飞书机器人 Webhook 地址。', 'info');
+              await openConfigSection('feishuConnector');
+            } else throw err;
+          }
+        }), 'ghost'));
+        body.append(toolbar);
+
+        const rateStr = report.overall_engagement_rate != null ? report.overall_engagement_rate + '%' : '—';
+        const kpi = element('p', `已确认发布 ${report.published_posts} 期 · 累计播放／阅读 ${report.total_views} · 累计互动 ${report.total_engagements} · 综合互动率 ${rateStr}`, 'weeklyKpiLine');
+        const insight = element('p', report.insight, 'weeklyInsightBanner');
+        body.append(kpi, insight);
+
+        if (report.due_checkpoints?.length) {
+          const dueBox = element('div', '', 'weeklyDueBox');
+          dueBox.append(element('strong', '待回填第 1 / 3 / 7 天复盘窗口：'));
+          for (const d of report.due_checkpoints) {
+            dueBox.append(element('span', `《${d.title}》${d.platform_name}·${d.account}（缺 ${d.missing.join(' / ')}）`, 'weeklyDuePill'));
+          }
+          body.append(dueBox);
+        }
+
+        if (report.by_platform?.length) {
+          const pGrid = element('div', '', 'preflightGrid');
+          for (const p of report.by_platform) {
+            const c = element('div', '', 'preflightItem pass');
+            c.append(
+              element('strong', `${p.name} · ${p.works} 篇（占播放 ${p.share_pct}%）`),
+              element('p', `播放／阅读 ${p.views} · 互动 ${p.engagements} · 互动率 ${p.engagement_rate}%`)
+            );
+            pGrid.append(c);
+          }
+          body.append(pGrid);
+        }
+
+        if (report.episodes?.length) {
+          const epList = element('div', '', 'weeklyEpisodes');
+          for (const ep of report.episodes.slice(0, 6)) {
+            const row = element('div', '', 'weeklyEpisodeRow');
+            const epRate = ep.engagement_rate != null ? ` · 互动率 ${ep.engagement_rate}%` : '';
+            row.append(element('strong', `《${ep.title}》 — 总播放 ${ep.total_views} · 总互动 ${ep.total_engagements}${epRate}`));
+            for (const t of ep.targets) {
+              const parts = [`${t.platform_name}·${t.account}`];
+              if (t.latest_views != null) parts.push(`当前 ${t.latest_views} 播 / ${t.latest_engagements} 评赞（互动率 ${t.engagement_rate ?? 0}%）`);
+              else parts.push('待录首条数据');
+              if (t.day1) parts.push(`D1:${t.day1.views}`);
+              if (t.day3) parts.push(`D3:${t.day3.views}`);
+              if (t.day7) parts.push(`D7:${t.day7.views}`);
+              if (t.vs_prev_views_pct != null) parts.push(`较上期同龄 ${t.vs_prev_views_pct >= 0 ? '+' : ''}${t.vs_prev_views_pct}%`);
+              if (t.honest_single_sample) parts.push('仅 1 次快照（不虚构日增）');
+              row.append(element('p', parts.join(' ｜ '), 'fieldHelp'));
+            }
+            epList.append(row);
+          }
+          body.append(epList);
+        }
+      } catch (err) {
+        if (current(page)) body.textContent = err.message;
+      }
+    }
+
+    fold.ontoggle = () => {
+      if (fold.open) loadWeekly(activeDays);
+    };
+    if (fold.open) loadWeekly(activeDays);
   }
 
   function preparationSummary(page) {
@@ -274,7 +640,8 @@
       if (target.comparison) panel.append(element('p',target.comparison.works ? '同账号、同平台，相近发布时长（±20%）的历史作品 ' + target.comparison.works + ' 篇，平均阅读／播放 ' + target.comparison.views + '、互动 ' + target.comparison.engagements : '同账号相近发布时长暂无历史样本'));
       if (!records.length) panel.append(element('p','暂无作品数据，可按平台后台的作品明细回填。'));
       for (const record of records.slice().reverse()) {
-        panel.append(element('p',new Date(record.sampled).toLocaleString() + ' · 阅读／播放 ' + record.views + ' · 互动 ' + record.engagements + ' · ' + record.source));
+        const rateSuffix = record.views > 0 ? ' · 互动率 ' + (record.engagements / record.views * 100).toFixed(2) + '%' : '';
+        panel.append(element('p',new Date(record.sampled).toLocaleString() + ' · 阅读／播放 ' + record.views + ' · 互动 ' + record.engagements + ' · ' + record.source + rateSuffix));
       }
       const form = element('form');
       for (const [name,caption,type] of [['sampled','采样时间','datetime-local'],['views','阅读／播放','number'],['engagements','互动次数','number'],['source','数据来源','text']]) {
@@ -372,6 +739,19 @@
     text.append(element('summary', post.assets.length ? '正文与附件（' + post.assets.length + '）' : '稿件正文'), element('p', post.body, 'publishBody'));
     const actions = element('div', '', 'formActions');
     actions.append(copyButton(page, '复制标题', post.title), copyButton(page, '复制正文', post.body));
+    if (published > 0) {
+      actions.append(button('推送本期快报到飞书', handle(async () => {
+        try {
+          const res = await api('/api/projects/' + page.project + '/connectors/feishu/push', 'POST', {kind: 'post_review', post_id: post.id});
+          notify(res.message, 'ok');
+        } catch (err) {
+          if (String(err.message || '').includes('保存接口配置') && typeof openConfigSection === 'function') {
+            notify('请先配置飞书机器人 Webhook 地址。', 'info');
+            await openConfigSection('feishuConnector');
+          } else throw err;
+        }
+      }), 'ghost'));
+    }
     for (const file of post.assets) {
       const link = element('a', '下载 ' + file.name, 'download');
       link.href = page.base + '/assets/' + encodeURIComponent(file.id);
@@ -465,6 +845,8 @@
       if (page.editing == null) page.editing = !result.posts.length;
       showPanel(page);
       preparationSummary(page);
+      renderPreflight(page);
+      ensureWeeklyReviewPanel(page);
       if (!result.posts.length) posts.textContent = '当前项目还没有发布任务。';
       if (!page.platforms.length) notify('暂无可用发布平台。');
     } catch (error) {
@@ -523,7 +905,11 @@
     fields.disabled = true;
     page.key = 'dm-publishing-draft:' + projectId;
     page.summary = element('p', '', 'fieldHelp');
-    accounts.after(page.summary);
+    page.preflightBox = element('div', '', 'publishPreflight');
+    page.preflightBox.hidden = true;
+    page.smartTools = buildSmartTools(page);
+    accounts.before(page.smartTools);
+    accounts.after(page.summary, page.preflightBox);
     page.textWarning = element('p', '', 'fieldHelp');
     page.fileWarning = element('p', '', 'fieldHelp');
     for (const warning of [page.textWarning, page.fileWarning]) {
@@ -548,9 +934,11 @@
       }
     } catch { page.textWarning.textContent = '未能读取此浏览器保存的发布草稿。'; }
     form.oninput = event => {
+      if (event.target.dataset?.helper) return;
       if (!['file', 'radio'].includes(event.target.type)) edited(page);
     };
     form.onchange = event => {
+      if (event.target.dataset?.helper) return;
       if (['file', 'radio'].includes(event.target.type)) edited(page, event.target.type === 'file');
     };
     form.onsubmit = event => submit(page, event);
@@ -652,6 +1040,7 @@
       } catch { page.textWarning.textContent = '任务已创建，但浏览器未能清除本地草稿。'; }
       draftFiles(page, 'delete').catch(() => {});
       page.fileId = null;
+      page.mp4Checks = null;
       page.fileWarning.textContent = '';
       form.reset();
       page.dirty = false;
@@ -662,6 +1051,7 @@
       sourceState(page);
       addAccount(page);
       preparationSummary(page);
+      renderPreflight(page);
       if (!current(page)) return;
       showPanel(page);
       byId('publishQueue').querySelector('h2').focus();

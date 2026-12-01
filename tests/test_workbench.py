@@ -192,7 +192,7 @@ class WorkbenchTests(WorkbenchFixture):
                 "/api/projects/1", json={"notion_database": dbid}
             ).raise_for_status()
             run_id = self.create()
-            app.process_outbox()
+            app.notion_delivery.process_outbox(app.database)
             self.assertEqual(
                 self.client.get(f"/api/runs/{run_id}/sync").json()[0]["state"], "已核实"
             )

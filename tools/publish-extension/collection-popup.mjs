@@ -20,11 +20,11 @@ export function loginRedirect(platform,value) {
 
 export function loginWall() {
   const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
-  const panels = document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"], form, .login-container, .login-modal, [data-e2e="login-modal"]');
+  const panels = document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"], form, .login-container, .login-modal, [data-e2e="login-modal"], .captcha-container, [id*="captcha"]');
   return [...panels].some(panel => visible(panel) && (
-    /登录|登錄|\blog\s*in\b|\bsign\s*in\b/i.test(panel.innerText) ||
+    /登录|登錄|\blog\s*in\b|\bsign\s*in\b|安全验证|滑动验证|请完成验证|人机验证/i.test(panel.innerText) ||
     [...panel.querySelectorAll('input[type="password"]')].some(visible)
-  )) || /(?:请先登录|登录后(?:即可|才能|可)(?:查看|继续)|(?:log|sign) in to (?:continue|view|see))/i.test(document.body?.innerText?.trim().slice(0,180) || '');
+  )) || /(?:请先登录|登录后(?:即可|才能|可)(?:查看|继续)|(?:log|sign) in to (?:continue|view|see)|请完成安全验证)/i.test(document.body?.innerText?.trim().slice(0,180) || '');
 }
 
 export async function collectTab(tabId,job,progress,confirmed = false) {
@@ -119,7 +119,9 @@ export async function collectTab(tabId,job,progress,confirmed = false) {
         }
       } catch (error) {
         await readTab();
-        throw error;
+        if (error instanceof LoginRequired) throw error;
+        records[i].detail_error = error.message || '详情读取中断，已保留列表内容';
+        records[i].comment_read_status = 'time_limit';
       }
     }
   }

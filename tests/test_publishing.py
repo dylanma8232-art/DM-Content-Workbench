@@ -152,3 +152,102 @@ class PublishingTests(WorkbenchFixture):
                              *manifest['content_scripts'][0]['js'], 'workbench.mjs']:
                 self.assertIn(resource, archive.namelist())
         self.assertEqual(manifest['manifest_version'], 3)
+
+    def test_preflight_validator_mp4_faststart_utm_and_markdown_parser(self):
+        import struct
+
+        def box(fourcc: bytes, payload: bytes) -> bytes:
+            return struct.pack('>I4s', 8 + len(payload), fourcc) + payload
+
+        good_mp4 = box(b'ftyp', b'isom0000') + box(b'moov', b'12345678') + box(b'mdat', b'abcdefgh')
+        bad_mp4 = box(b'ftyp', b'isom0000') + box(b'mdat', b'abcdefgh') + box(b'moov', b'12345678')
+
+        base = '/api/projects/1/publishing'
+        post = self.client.post(
+            base,
+            data={
+                'request_id': str(uuid4()),
+                'title': '这是一个超过二十字上限的小红书违规测试标题样例',
+                'body': '欢迎加微信号领取资料 https://example.com/guide #a #b #c #d #e #f',
+                'targets': json.dumps([
+                    {'platform': 'xiaohongshu', 'account': '主号'},
+                    {'platform': 'douyin', 'account': '主号'},
+                    {'platform': 'bilibili', 'account': '主号'},
+                    {'platform': 'x', 'account': '主号'},
+                ]),
+            },
+            files=[('files', ('bad_clip.mp4', bad_mp4, 'video/mp4')), ('files', ('good_clip.mp4', good_mp4, 'video/mp4'))],
+        ).json()
+
+        check = self.client.post(
+            base + '/validate',
+            json={
+                'post_id': post['id'],
+                'platforms': ['xiaohongshu', 'douyin', 'bilibili', 'youtube', 'x'],
+                'body': post['body'] + ' <script>',
+                'utm_base_url': 'https://github.com/org/repo',
+                'utm_campaign': 'ep-01',
+            },
+        )
+        check.raise_for_status()
+        data = check.json()
+        self.assertEqual(data['overall'], 'error')
+        by_p = {item['platform']: item for item in data['platform_checks']}
+        self.assertEqual(by_p['xiaohongshu']['status'], 'error')
+        self.assertTrue(any('外链' in w for w in by_p['xiaohongshu']['warnings']))
+        self.assertTrue(any('导流' in w for w in by_p['xiaohongshu']['warnings']))
+        self.assertTrue(any('#话题' in w for w in by_p['douyin']['warnings']))
+        self.assertEqual(by_p['youtube']['status'], 'error')
+        self.assertTrue(any('尖括号' in e for e in by_p['youtube']['errors']))
+
+        assets = {a['name']: a for a in data['asset_checks']}
+        self.assertFalse(assets['bad_clip.mp4']['faststart'])
+        self.assertIn('+faststart', assets['bad_clip.mp4']['warning'])
+        self.assertTrue(assets['good_clip.mp4']['faststart'])
+
+        utm = {u['platform']: u for u in data['utm_links']}
+        self.assertTrue(utm['bilibili']['allow_link'])
+        self.assertIn('utm_source=bilibili', utm['bilibili']['url'])
+        self.assertFalse(utm['xiaohongshu']['allow_link'])
+
+        md = (
+            '# 新手手机摄影三步构图\n\n'
+            '## 小红书\n标题：手机拍照构图三步速查\n正文：把人物放在三分线交点，画面立刻干净 #手机摄影 #构图技巧\n\n'
+            '## B站\n标题：零基础手机摄影：3 分钟学会三分法与留白构图\n简介：00:00 常见废片原因\n01:10 三步实操\n'
+        )
+        parsed = self.client.post(base + '/parse-markdown', json={'markdown': md}).json()
+        self.assertEqual(parsed['master_title'], '新手手机摄影三步构图')
+        self.assertEqual([s['platform'] for s in parsed['sections']], ['xiaohongshu', 'bilibili'])
+        self.assertEqual(parsed['sections'][0]['validation']['status'], 'pass')
+
+    def test_weekly_cohort_review_and_platform_divergence_insight(self):
+        base = '/api/projects/1/publishing'
+        # Episode 1 on bilibili & xiaohongshu
+        p1 = self.client.post(base, data={
+            'request_id': str(uuid4()), 'title': '第一期干货教程', 'body': '正文一',
+            'targets': json.dumps([{'platform': 'bilibili', 'account': '主号'}, {'platform': 'xiaohongshu', 'account': '主号'}]),
+        }).json()
+        for t, views, eng in [(p1['targets'][0], 1000, 30), (p1['targets'][1], 300, 45)]:
+            tpath = f"{base}/targets/{t['id']}"
+            self.client.post(tpath, json={'status': 'published', 'url': f"https://example.org/p1/{t['platform']}", 'published_at': '2026-11-26T10:00:00Z'}).raise_for_status()
+            self.client.put(tpath + '/metrics', json={'sampled': '2026-11-27T10:00:00Z', 'views': views, 'engagements': eng, 'source': '后台'}).raise_for_status()
+
+        # Episode 2 on bilibili (higher views than Episode 1 at Day 1)
+        p2 = self.client.post(base, data={
+            'request_id': str(uuid4()), 'title': '第二期进阶实测', 'body': '正文二',
+            'targets': json.dumps([{'platform': 'bilibili', 'account': '主号'}]),
+        }).json()
+        t2 = p2['targets'][0]
+        t2_path = f"{base}/targets/{t2['id']}"
+        self.client.post(t2_path, json={'status': 'published', 'url': 'https://example.org/p2/bili', 'published_at': '2026-11-28T10:00:00Z'}).raise_for_status()
+        self.client.put(t2_path + '/metrics', json={'sampled': '2026-11-29T10:00:00Z', 'views': 1500, 'engagements': 60, 'source': '后台'}).raise_for_status()
+
+        weekly = self.client.get(base + '/weekly-review?days=30').json()
+        self.assertEqual(weekly['published_posts'], 2)
+        self.assertEqual(weekly['best_views_platform']['platform'], 'bilibili')
+        self.assertEqual(weekly['best_engagement_platform']['platform'], 'xiaohongshu')
+        self.assertIn('播放最高在B站', weekly['insight'])
+        self.assertIn('互动率最高在小红书', weekly['insight'])
+        ep2 = next(ep for ep in weekly['episodes'] if ep['post_id'] == p2['id'])
+        self.assertEqual(ep2['targets'][0]['vs_prev_views_pct'], 50.0)
+        self.assertTrue(ep2['targets'][0]['honest_single_sample'])

@@ -3,18 +3,121 @@
   const fields = form.elements;
   const list = byId('taskList');
   const notice = byId('taskNotice');
-  const lanes = {peer: '同赛道账号', scene: '生活与工作场景', trend: '站内热议', own: '本号读者提问'};
+  function getLaneDefs() {
+    const s = typeof currentProject === 'function' ? (currentProject()?.settings || {}) : {};
+    const niche = (s.niche_name || '').trim();
+    const hintWord = niche || '你所在赛道';
+    return {
+      peer: {
+        label: '同赛道对标账号',
+        mode: 'account', limit: 15, comments: 20,
+        desc: '近几天有热度的图文帖和视频帖，看赞藏评转可见数据与评论区读者卡在哪',
+        example: `粘贴「${hintWord}」对标博主主页链接或 @账号名`
+      },
+      trend: {
+        label: '站内热议话题',
+        mode: 'topic', limit: 20, comments: 20,
+        desc: '用户正在讨论追问的话题图文与视频（排除纯官方新闻发布），必看评论区争议与跟帖痛点',
+        example: `输入「${hintWord}」近期大家正在讨论或追问的话题关键词`
+      },
+      own: {
+        label: '本号读者提问',
+        mode: 'account', limit: 15, comments: 20,
+        desc: '本号已发图文与视频下评论区读者已经在追问的问题，优先排入选题',
+        example: '粘贴你自己的平台账号主页链接或 @账号名'
+      },
+      ai_material: {
+        label: '领域实用素材',
+        mode: 'topic', limit: 20, comments: 20,
+        desc: '与你所在赛道相关的实用案例、实物测评、方法拆解等图文与视频素材及评论反馈',
+        example: `输入「${hintWord}」相关的实用案例、测评或方法拆解关键词`
+      }
+    };
+  }
+  function laneLabels() {
+    return {peer: '同赛道对标账号', trend: '站内热议话题', own: '本号读者提问', ai_material: '领域实用素材'};
+  }
   function laneField(initial) {
-    const label = element('label', '读者评论归入');
+    const label = element('label', '采集维度归类');
     const select = element('select');
     select.name = 'signal_lane';
-    if (!initial) select.add(new Option('按任务类型（账号归同赛道，话题归站内热议）', ''));
-    for (const [value, name] of Object.entries(lanes)) select.add(new Option(name, value));
+    if (!initial) select.add(new Option('按任务类型自动匹配（账号归对标账号线，话题归站内热议线）', ''));
+    for (const [value, name] of Object.entries(laneLabels())) select.add(new Option(name, value));
     select.value = initial || '';
     label.append(select);
     return label;
   }
-  form.querySelector('.taskOptions').before(laneField());
+  const laneBox = laneField();
+  form.querySelector('.taskOptions').before(laneBox);
+  const strategyPanel = element('section', '', 'laneStrategyPanel');
+  strategyPanel.setAttribute('aria-label', '四维采集策略选择');
+  const strategyHead = element('div', '', 'laneStrategyHead');
+  const strategyTitleGroup = element('div');
+  const strategyTitle = element('strong', '四个固定采集维度');
+  const strategySub = element('small', ' · 图文与视频均读标题、正文/识字/转写、可见数据与评论');
+  strategyTitleGroup.append(strategyTitle, strategySub);
+  const customLaneBtn = element('button', '设置项目赛道', 'ghost');
+  customLaneBtn.type = 'button';
+  customLaneBtn.onclick = handle(() => openConfigSection('laneConfig'));
+  const notionMatBtn = element('button', '同步采集到 Notion', 'ghost');
+  notionMatBtn.type = 'button';
+  notionMatBtn.onclick = handle(async () => {
+    try {
+      const res = await api('/api/projects/' + projectId + '/notion-kb/sync-materials', 'POST');
+      if (typeof notify === 'function') notify(res.message, 'ok');
+    } catch (err) {
+      if (String(err.message || '').includes('数据库链接') || String(err.message || '').includes('Notion 集成密钥')) {
+        if (typeof notify === 'function') notify('请先配置 Notion 数据库链接与密钥，已为你打开设置页。', 'info');
+        await openConfigSection('notionKbPanel');
+      } else throw err;
+    }
+  });
+  const headActions = element('div', '', 'formActions');
+  headActions.append(notionMatBtn, customLaneBtn);
+  strategyHead.append(strategyTitleGroup, headActions);
+  const strategyPills = element('div', '', 'laneStrategyPills');
+  const strategySpec = element('p', '', 'laneStrategySpec');
+  function syncStrategySpec(activeKey) {
+    const defs = getLaneDefs();
+    const key = activeKey || fields.signal_lane.value || (fields.mode.value === 'account' ? 'peer' : 'trend');
+    const spec = defs[key] || defs.trend;
+    for (const btn of strategyPills.querySelectorAll('button')) {
+      const active = btn.dataset.lane === key;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList.toggle('isActive', active);
+    }
+    strategySpec.replaceChildren(
+      element('strong', spec.label + '：'),
+      document.createTextNode(spec.desc + '（无论图文还是视频均完整读取标题、内容与评论）。')
+    );
+  }
+  function syncLaneUI() {
+    const s = typeof currentProject === 'function' ? (currentProject()?.settings || {}) : {};
+    const niche = (s.niche_name || '').trim();
+    strategyTitle.textContent = niche ? `当前赛道「${niche}」· 四个固定采集维度` : '四个固定采集维度';
+    syncStrategySpec();
+  }
+  for (const [key, specInit] of Object.entries(getLaneDefs())) {
+    const pill = element('button', specInit.label, 'lanePill');
+    pill.type = 'button';
+    pill.dataset.lane = key;
+    pill.onclick = () => {
+      const spec = getLaneDefs()[key];
+      fields.signal_lane.value = key;
+      window.DMSelect?.refresh?.(laneBox);
+      const radio = form.querySelector(`input[name="mode"][value="${spec.mode}"]`);
+      if (radio) radio.checked = true;
+      fields.limit.value = String(spec.limit);
+      fields.comment_limit.value = String(spec.comments);
+      updateQueryLabel();
+      fields.query.placeholder = spec.example;
+      syncStrategySpec(key);
+    };
+    strategyPills.append(pill);
+  }
+  fields.signal_lane.addEventListener('change', () => syncStrategySpec(fields.signal_lane.value));
+  strategyPanel.append(strategyHead, strategyPills, strategySpec);
+  form.prepend(strategyPanel);
   const platformNames = [['xiaohongshu', '小红书'], ['bilibili', 'B站'], ['douyin', '抖音'], ['instagram', 'Instagram'], ['tiktok', 'TikTok'], ['x', 'X']];
   let session;
 
@@ -25,8 +128,8 @@
   function updateQueryLabel() {
     const topic = fields.mode.value === 'topic';
     byId('taskQueryLabel').textContent = topic ? '话题关键词' : '来源作者账号或主页链接';
-    const examples = {instagram: '账号名，例如 @instagram', tiktok: '账号名，例如 @tiktok', x: '账号名，例如 @OpenAI', bilibili: 'UP 主 UID 或 space.bilibili.com 主页', douyin: '粘贴 www.douyin.com/user/… 主页', xiaohongshu: '粘贴小红书 user/profile/… 主页'};
-    fields.query.placeholder = topic ? '例如 AI科普、旅行攻略、摄影教程' : examples[fields.platform.value] || '填写账号标识或官方主页';
+    const examples = {instagram: '账号名，例如 @instagram', tiktok: '账号名，例如 @tiktok', x: '账号名，例如 @nasa', bilibili: 'UP 主 UID 或 space.bilibili.com 主页', douyin: '粘贴 www.douyin.com/user/… 主页', xiaohongshu: '粘贴小红书 user/profile/… 主页'};
+    fields.query.placeholder = topic ? '例如 手机摄影教程、家常快手菜、数码横评、实用工具' : examples[fields.platform.value] || '填写账号标识或官方主页';
     fields.query.setCustomValidity('');
   }
 
@@ -152,6 +255,8 @@
     const focused = document.activeElement;
     const taskId = focused.closest('#taskList article')?.dataset.taskId;
     const pagerFocus = focused.closest('#taskList nav') && focused.textContent;
+    const lanes = laneLabels();
+    syncLaneUI();
     list.replaceChildren();
     if (ctx.laneCounts) list.append(element('p', '项目采集任务 · ' + Object.entries(lanes).map(([id,name]) => name + ' ' + (ctx.laneCounts[id] || 0)).join(' · ')));
     if (!ctx.tasks.length) list.append(element('p', '当前项目还没有平台采集任务。', 'cardHint'));
@@ -166,7 +271,7 @@
         element('p', `${task.mode === 'topic' ? '话题' : '账号'} · 每次最多 ${task.limit} 件作品 · 每件最多 ${task.comment_limit ?? 20} 条评论 · ${task.minutes ? (task.minutes % 60 ? `每 ${task.minutes} 分钟` : `每 ${task.minutes / 60} 小时`) : '手动采集'}`, 'cardHintInline'),
         element('p', `最近采集：${statuses[task.status] || '等待采集'}${task.message ? ' · ' + task.message : ''}`, 'sourceStatus'));
       const actions = element('div', '', 'formActions');
-      row.append(element('p', '采集方向：' + lanes[task.signal_lane], 'cardHintInline'));
+      row.append(element('p', '采集方向：' + (lanes[task.signal_lane] || task.signal_lane), 'cardHintInline'));
       const receipt = task.result;
       if (receipt?.received != null) row.append(element('p',
         `读取 ${receipt.received} · 本批收录 ${receipt.imported} · 来源新增 ${receipt.source_added} / 更新 ${receipt.source_updated} / 重复 ${receipt.source_duplicates ?? receipt.duplicates} · 跳过低质量 ${receipt.skipped_quality ?? 0} · 当前缺项 ${task.batch_partial}`, 'cardHintInline'));
@@ -297,8 +402,9 @@
     }
   }
 
-  form.querySelectorAll('[name=mode]').forEach(input => input.onchange = updateQueryLabel);
+  form.querySelectorAll('[name=mode]').forEach(input => input.onchange = () => { updateQueryLabel(); syncStrategySpec(); });
   fields.platform.onchange = updateQueryLabel;
+  syncStrategySpec();
   fields.query.oninput = () => fields.query.setCustomValidity('');
   form.onsubmit = async event => {
     event.preventDefault();
@@ -353,6 +459,7 @@
     drafts.set(String(session.project),Object.fromEntries(['platform','mode','query','collector_label','limit','comment_limit','minutes','signal_lane'].map(name=>[name,form.elements[name].value])));
   }
   window.collectionTasks = {
+    syncLaneUI,
     async focusTask(id) {
       const ctx = session;
       if (!ctx || !current(ctx)) return;

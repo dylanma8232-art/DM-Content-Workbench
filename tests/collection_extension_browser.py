@@ -88,7 +88,7 @@ def exercise(client, folder):
         assert result['status'] == 'completed' and result['result']['imported'] == 1, result
         assert result['result']['depth_counts']['detail_text'] == 1, result
         feedback, = result['result']['comment_feedback']
-        assert (feedback['count'],feedback['limit'],feedback['reason']) == (0,4,'X 暂不支持读取评论'), feedback
+        assert (feedback['count'],feedback['limit'],feedback['reason']) == (0,4,'当前页面可读取的去重评论不足上限'), feedback
         context.close()
 
 

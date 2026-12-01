@@ -40,14 +40,14 @@ class ReaderSignalTests(WorkbenchFixture):
             {'quote': '请问怎么剪辑？', 'reader': '小林'}, {'quote': '感谢分享！'},
             {'quote': 'What a great video!'}, {'quote': None}, None]}
         with app.database() as conn:
-            self.assertEqual(ingest_comments(conn, 1, 'scene', record), 1)
-            self.assertEqual(ingest_comments(conn, 1, 'scene', record), 0)
+            self.assertEqual(ingest_comments(conn, 1, 'ai_material', record), 1)
+            self.assertEqual(ingest_comments(conn, 1, 'ai_material', record), 0)
         entry = self.client.get(self.path).json()['shortlist'][0]
         auto, = entry['evidence']
         self.assertEqual((entry['author_count'], entry['reader_count'], auto['author']), (1, 1, '教程作者'))
         self.assertEqual(entry['problem'], '怎么剪辑？')
         self.assertEqual((auto['source_url'], auto['source_label'], auto['reader'], auto['lane']),
-                         (record['url'], record['title'], '小林', 'scene'))
+                         (record['url'], record['title'], '小林', 'ai_material'))
         manual = self.add('导出失败了', problem='视频剪辑')['signals'][0]
         result = self.client.patch(f"{self.path}/{auto['id']}", json={'problem': '视频剪辑'}).json()
         group, = result['shortlist']
@@ -352,3 +352,62 @@ class ReaderSignalTests(WorkbenchFixture):
             with self.subTest(bad=bad):
                 self.assertEqual(self.client.post(self.path, json={'lane': 'peer', 'quote': 'why?', **bad}).status_code, 422)
         self.assertEqual(self.client.patch(f"{self.path}/{signal['id']}", json={'problem': ' '}).status_code, 422)
+
+    def test_five_lanes_work_signal_cleaning_clustering_and_topic_brief(self):
+        from reader_signals import ingest_work_signal
+        create_publication_review(self.client)
+        self.client.put('/api/projects/1', json={
+            'content_pillars': '技能工具, AI热议, 痛点加解法',
+            'exclude_official_news': True,
+            'official_terms': '正式宣布, 战略合作',
+            'recent_collision_days': 14,
+            'collision_threshold': 0.55,
+            'signal_cluster_threshold': 0.55,
+            'heat_weight': 'heat_first',
+        }).raise_for_status()
+        with app.database() as conn:
+            ingest_work_signal(conn, 1, 'trend', 'x', {
+                'external_id': 'pr-1', 'url': 'https://x.com/corp/status/1',
+                'title': '某大厂正式宣布全新战略合作发布', 'body': '今天正式宣布战略合作。',
+                'author': 'Official', 'metrics': {'likes': 900},
+                'reader_comments': [{'reader': '路人', 'quote': '支持一下！'}],
+            })
+            ingest_work_signal(conn, 1, 'peer', 'bilibili', {
+                'external_id': 'dup-1', 'url': 'https://www.bilibili.com/video/BV1dup',
+                'title': '工具评测', 'body': '同形工具评测正文。',
+                'author': 'UP1', 'metrics': {'likes': 300},
+            })
+            ingest_work_signal(conn, 1, 'ai_material', 'xiaohongshu', {
+                'external_id': 'mat-1', 'url': 'https://www.xiaohongshu.com/explore/mat1',
+                'title': '开源 MCP 自动化工作流实测指南',
+                'body': '三步配置本地自动化脚本，识别图片并整理表格。',
+                'image_texts': [{'index': 1, 'text': '配置清单与命令参数'}],
+                'author': 'AI实测君',
+                'metrics': {'likes': 2600, 'collects': 1800, 'comments': 140, 'shares': 320},
+                'reader_comments': [{'reader': '阿杰', 'quote': 'Windows 本地配置老是报错怎么解决？'}],
+            })
+        self.add('剪映导出字幕怎么批量改字体样式？', problem='剪映导出字幕怎么批量改字体样式', lane='trend')
+        self.add('剪映导出字幕如何批量改字体样式？', problem='剪映导出字幕如何批量改字体样式', lane='peer')
+        board = self.client.get(self.path).json()
+        self.assertEqual(len(board['filtered_signals']), 2)
+        self.assertEqual(len(board['work_signals']), 1)
+        top = board['shortlist'][0]
+        self.assertEqual(top['problem'], '开源 MCP 自动化工作流实测指南')
+        self.assertEqual(top['action_plan']['pillar'], '技能工具')
+        self.assertEqual(top['action_plan']['viability']['grade'], '高潜选题 · 底料齐全')
+        self.assertIn('关联作品已验证热度', top['action_plan']['why_selected'])
+        self.assertTrue(top['action_plan']['what_to_make'])
+        self.assertTrue(top['action_plan']['core_message'])
+        self.assertTrue(top['action_plan']['plain_translation'])
+        self.assertEqual(len(top['action_plan']['video_plan']), 4)
+        self.assertEqual(len(top['action_plan']['carousel_plan']), 4)
+        self.assertIn('配置清单与命令参数', top['action_plan']['source_excerpts'][0]['text'])
+        self.assertEqual(len(top['action_plan']['title_hooks']), 3)
+        self.assertEqual(len(top['action_plan']['content_steps']), 4)
+        clustered = [c for c in board['candidates'] if '剪映导出字幕' in c['problem']]
+        self.assertEqual(len(clustered), 1)
+        self.assertEqual(len(clustered[0]['evidence']), 2)
+
+        locked_board = self.client.post(self.path + '/lock', json={'problem': top['problem']}).json()
+        self.assertEqual(locked_board['locked'][0]['problem'], top['problem'])
+        self.assertEqual(locked_board['locked'][0]['action_plan']['why_selected'], top['action_plan']['why_selected'])

@@ -169,12 +169,12 @@ class LibraryTests(WorkbenchFixture):
         run = self.create()
         for stage in range(1, 5):
             current = self.advance(run, stage, topic_id=1)
-        saved = json.loads(app.notion_snapshot(current))
+        saved = json.loads(app.notion_delivery.notion_snapshot(current))
         data = saved["payload"]
         for field in ("recommendations", "draft_updated", "themes"):
             data.pop(field)
         data["topic"] = {"id": 1, "title": "Legacy selection"}
-        with patch("app.read_snapshot", return_value=json.dumps(saved)):
+        with patch("notion_delivery.read_snapshot", return_value=json.dumps(saved)):
             response = self.client.post(
                 "/api/notion/restore", json={"project_id": 1, "page_id": "a" * 32}
             )
@@ -195,7 +195,7 @@ class LibraryTests(WorkbenchFixture):
     def test_preview_stops_reading_when_page_is_full(self):
         for _ in range(5):
             self.create()
-        with patch("app.library_rows", wraps=app.library_rows) as read:
+        with patch("workbench_library.library_rows", wraps=app.workbench_library.library_rows) as read:
             shelf = self.library("materials", limit=3, preview=True, compact=True)
         self.assertEqual(len(shelf["items"]), 3)
         self.assertEqual(read.call_count, 2)
@@ -203,14 +203,14 @@ class LibraryTests(WorkbenchFixture):
     def test_restore_validates_optional_library_metadata(self):
         run = self.create()
         self.advance(run, 1)
-        saved = json.loads(app.notion_snapshot(self.advance(run, 2)))
+        saved = json.loads(app.notion_delivery.notion_snapshot(self.advance(run, 2)))
         for updates in (
             {"reviews": [None]},
             {"draft_updated": "unknown"},
             {"recommendations": [{"key": "1", "ids": [999], "title": "missing"}]},
         ):
             snapshot = {**saved, "payload": {**saved["payload"], **updates}}
-            with patch("app.read_snapshot", return_value=json.dumps(snapshot)):
+            with patch("notion_delivery.read_snapshot", return_value=json.dumps(snapshot)):
                 response = self.client.post(
                     "/api/notion/restore", json={"project_id": 1, "page_id": "b" * 32}
                 )

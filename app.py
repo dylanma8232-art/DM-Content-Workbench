@@ -1,9 +1,11 @@
+import base64
 import csv
 import io
 import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import threading
@@ -11,17 +13,18 @@ import time
 import uuid
 import zipfile
 from contextlib import asynccontextmanager, closing, contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
 from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import account_reporting
+import account_routes
 import integrations
 import publishing
 import connections
@@ -34,6 +37,11 @@ from collection import mount_collection
 import collection_tasks
 import processing_settings
 import online_libraries
+import notion_delivery
+import notion_kb
+import source_routes
+import workbench_library
+from workbench_library import matching_sentence, topic_rows
 import workflow_engine
 import service_credentials
 import draft_archive
@@ -43,18 +51,13 @@ import stage_bots
 from references import mount_references
 
 ROOT = Path(__file__).resolve().parent
-DRAFT_ORDER = "replace(coalesce(json_extract(payload,'$.draft_updated'),created),'T',' ')"
-INGESTED_RUN = "json_extract(payload,'$.parent') IS NULL AND coalesce(json_extract(payload,'$.config.format'),'') <> 'collection'"
 
 
 @asynccontextmanager
 async def lifespan(application):
     with database() as conn:
         initialize(conn)
-        conn.execute(f"""CREATE INDEX IF NOT EXISTS library_draft_order
-                      ON runs(project_id, {DRAFT_ORDER}, id) WHERE stage=5""")
-        conn.execute(f"""CREATE INDEX IF NOT EXISTS library_ingested_order
-                      ON runs(project_id, id) WHERE {INGESTED_RUN}""")
+        workbench_library.initialize_run_indexes(conn)
     stop = threading.Event()
     worker = threading.Thread(target=schedule, args=(stop,), daemon=True)
     def schedule_reports():
@@ -76,10 +79,53 @@ async def lifespan(application):
 
 
 app = FastAPI(title="DM-内容工作台", lifespan=lifespan)
-app.add_middleware(
-    TrustedHostMiddleware,
-    allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"],
-)
+
+DEFAULT_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "testserver"}
+
+
+def _configured_hosts() -> set[str]:
+    extra = {h.strip().lower() for h in os.environ.get("DM_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    return DEFAULT_ALLOWED_HOSTS | extra
+
+
+@app.middleware("http")
+async def host_and_auth_guard(request: Request, call_next):
+    raw_host = request.headers.get("host", "").strip().lower()
+    if raw_host.startswith("["):
+        host_only = raw_host.split("]")[0] + "]" if "]" in raw_host else raw_host
+    else:
+        host_only = raw_host.split(":")[0]
+    allowed = _configured_hosts()
+    if "*" not in allowed and host_only not in allowed and raw_host not in allowed:
+        return PlainTextResponse("Invalid host header", status_code=400)
+
+    basic_cfg = os.environ.get("DM_BASIC_AUTH", "").strip()
+    if basic_cfg and ":" in basic_cfg and request.url.path != "/health":
+        auth_header = request.headers.get("authorization", "")
+        is_bot_bearer = request.url.path.startswith("/api/stage-bots/") and auth_header.lower().startswith("bearer ")
+        if not is_bot_bearer:
+            expected_user, expected_pass = basic_cfg.split(":", 1)
+            ok = False
+            if auth_header.lower().startswith("basic "):
+                try:
+                    decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+                    if ":" in decoded:
+                        got_user, got_pass = decoded.split(":", 1)
+                        ok = secrets.compare_digest(got_user, expected_user) and secrets.compare_digest(got_pass, expected_pass)
+                except Exception:
+                    ok = False
+            if not ok:
+                return PlainTextResponse(
+                    "需要访问口令",
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="DM-Content-Workbench"'},
+                )
+    return await call_next(request)
+
+
+@app.get("/health")
+def health():
+    return {"ready": True}
 
 
 def data_directory():
@@ -94,6 +140,8 @@ def database():
             raise RuntimeError('已配置的数据目录不可用，请检查磁盘挂载')
         conn = sqlite3.connect(folder / "workbench.sqlite3", timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
         try:
             with conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS runs (
@@ -226,11 +274,14 @@ def persist(conn, run):
         "UPDATE runs SET stage=?, payload=? WHERE id=?",
         (run["stage"], json.dumps(run["payload"], ensure_ascii=False), run["id"]),
     )
-    enqueue_snapshot(conn, run)
+    notion_delivery.enqueue_snapshot(conn, run)
     return run
 
 
 def initialize(conn):
+    if not conn.in_transaction:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
     account_reporting.initialize(conn)
     integrations.initialize(conn)
     conn.execute("BEGIN IMMEDIATE")
@@ -251,33 +302,10 @@ def initialize(conn):
         conn.execute(
             "ALTER TABLE runs ADD COLUMN project_id INTEGER NOT NULL DEFAULT 1"
         )
-    conn.execute("""CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, project_id INTEGER,
-        name TEXT, kind TEXT, address TEXT, title_field TEXT, body_field TEXT, minutes INTEGER,
-        due REAL DEFAULT 0, lease TEXT, lease_until REAL DEFAULT 0, status TEXT DEFAULT '尚未采集')""")
-    source_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sources)")}
-    for column in ("records_path", "id_field", "next_path", "token_alias", "platform"):
-        if column not in source_columns:
-            conn.execute(
-                f"ALTER TABLE sources ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
-            )
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS seen(source INTEGER, key TEXT, hash TEXT, PRIMARY KEY(source,key))"
-    )
-    initialize_material_index(conn)
+    source_routes.initialize(conn)
+    workbench_library.initialize_material_index(conn)
     conn.execute("CREATE TABLE IF NOT EXISTS workspace(id TEXT PRIMARY KEY)")
-    conn.execute('''CREATE TABLE IF NOT EXISTS platform_accounts (
-        project_id INTEGER NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL,
-        PRIMARY KEY(project_id, platform, account))''')
-    account_columns = {row['name'] for row in conn.execute('PRAGMA table_info(platform_accounts)')}
-    if 'platform_uid' not in account_columns:
-        conn.execute('ALTER TABLE platform_accounts ADD COLUMN platform_uid TEXT')
-    conn.execute('''CREATE UNIQUE INDEX IF NOT EXISTS platform_account_uid
-        ON platform_accounts(project_id, platform, platform_uid)''')
-    conn.execute("""CREATE TABLE IF NOT EXISTS account_daily (
-        project_id INTEGER NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL,
-        day TEXT NOT NULL, followers INTEGER NOT NULL, views INTEGER NOT NULL,
-        engagements INTEGER NOT NULL, published INTEGER NOT NULL,
-        PRIMARY KEY(project_id, platform, account, day))""")
+    account_routes.initialize(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS batches (
         id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, source_id INTEGER, run_id INTEGER,
         name TEXT NOT NULL, received INTEGER, added INTEGER, updated INTEGER, duplicates INTEGER,
@@ -289,14 +317,11 @@ def initialize(conn):
     conn.execute("""INSERT OR IGNORE INTO onboarding SELECT 1, 1 WHERE
                   EXISTS(SELECT 1 FROM runs) OR EXISTS(SELECT 1 FROM sources) OR
                   EXISTS(SELECT 1 FROM projects WHERE id<>1 OR settings<>'{}')""")
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS deliveries(key TEXT PRIMARY KEY, page TEXT, status TEXT)"
-    )
+    notion_delivery.initialize(conn)
+    notion_kb.initialize(conn)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS generating(run_id INTEGER PRIMARY KEY, owner TEXT, expires REAL)"
     )
-    conn.execute("""CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY,run_id INTEGER, target TEXT,
-        snapshot TEXT, state TEXT DEFAULT '待同步', error TEXT DEFAULT '', lease_until REAL DEFAULT 0)""")
 
 
 class Project(BaseModel):
@@ -304,7 +329,11 @@ class Project(BaseModel):
 
 
 class Rules(BaseModel):
+    model_config = ConfigDict(extra='ignore')
     landing_view: Literal['overview', 'topics'] = 'overview'
+    niche_name: str = Field(default='', max_length=120)
+    content_pillars: str = Field(default='实用方法与工具, 热议话题拆解, 痛点加解法', max_length=500)
+    signal_window_days: int = Field(default=7, ge=1, le=30)
     preferred_angles: str = Field(default='', max_length=1000)
     avoid_angles: str = Field(default='', max_length=1000)
     focus: str = Field(default="", max_length=200)
@@ -319,12 +348,30 @@ class Rules(BaseModel):
     remove_links: bool = False
     require_source_url: bool = False
     exclude_title_terms: str = Field(default='', max_length=2000)
+    exclude_official_news: bool = True
+    official_terms: str = Field(default='正式宣布, 战略合作, 官方公告, 版本更新日志, 融资消息, 盛大开启', max_length=2000)
+    recent_collision_days: int = Field(default=14, ge=0, le=90)
+    collision_threshold: float = Field(default=.55, ge=.3, le=.95)
     analysis_engine: Literal['evidence', 'model'] = 'evidence'
     evidence_count: int = Field(default=3, ge=1, le=5)
     analysis_max_tokens: int = Field(default=2000, ge=256, le=8000)
+    signal_cluster_threshold: float = Field(default=.55, ge=0.0, le=.95)
+    heat_weight: Literal['balanced', 'pain_first', 'heat_first', 'ai_practical'] = 'balanced'
+    min_engagement_likes: int = Field(default=0, ge=0, le=1000000)
     topic_limit: int = Field(default=10, ge=1, le=20)
-    daily_topic_limit: int = Field(default=3, ge=1, le=3)
+    daily_topic_limit: int = Field(default=3, ge=1, le=5)
     min_topic_sources: int = Field(default=1, ge=1, le=10)
+    ai_handoff_rules: str = Field(
+        default=(
+            '1. 前5秒/首图禁抛专业术语，必须先说普通人能感知的具体结果或痛点；\n'
+            '2. 遇到技术概念必须配一句大白话生活比喻，确保零基础观众看懂；\n'
+            '3. 一期只解决1个核心卡点、最多拆3步操作，砍掉冗长背景科普；\n'
+            '4. 严格基于交接包内的原帖图文OCR/视频转写事实制作，未提及的细节绝不凭空编造；\n'
+            '5. 严禁使用“赋能、闭环、颠覆性、总而言之、让我们深入探讨”等AI套话；\n'
+            '6. 结尾必须给出一页可直接截图保存的步骤/避坑速查卡，拉升收藏率。'
+        ),
+        max_length=3000,
+    )
     target_words: int = Field(default=1200, ge=100, le=10000)
     writing_requirements: str = Field(default='', max_length=4000)
     outline: str = Field(default='', max_length=4000)
@@ -418,270 +465,6 @@ def project_settings(conn, project_id):
     return Rules(**json.loads(row["settings"])).model_dump()
 
 
-class PlatformAccount(BaseModel):
-    platform: str = Field(min_length=1, max_length=40)
-    account: str = Field(min_length=1, max_length=100)
-
-
-class AccountDay(PlatformAccount):
-    day: date
-    followers: int = Field(ge=0, le=10**12)
-    views: int = Field(ge=0, le=10**12)
-    engagements: int = Field(ge=0, le=10**12)
-    published: int = Field(ge=0, le=10**8)
-
-
-def platform_identity(report):
-    platform, account = report.platform.strip(), report.account.strip()
-    if not platform or not account:
-        raise HTTPException(422, '平台和账号名称不能为空')
-    return platform, account
-
-
-@app.put('/api/projects/{project_id}/platform-accounts')
-def register_account(project_id: int, settings: PlatformAccount):
-    with database() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        key = (project_id, *platform_identity(settings))
-        if account_reporting.resolve(conn, *key) != key[1:]:
-            raise HTTPException(409, '该名称是现有账号的历史标识，请核对账号')
-        if not account_exists(conn, key):
-            conn.execute('INSERT INTO reporting_periods(project_id,platform,account,start,registration) VALUES(?,?,?,?,1)', (*key, date.today().isoformat()))
-        conn.execute('INSERT OR IGNORE INTO platform_accounts(project_id,platform,account) VALUES(?,?,?)',
-                     (project_id, *platform_identity(settings)))
-    return {'saved': True}
-
-
-class PlatformAccountChange(PlatformAccount):
-    new_platform: str = Field(min_length=1, max_length=40)
-    new_account: str = Field(min_length=1, max_length=100)
-
-
-def account_exists(conn, key):
-    return conn.execute('''SELECT 1 FROM platform_accounts WHERE (project_id,platform,account)=(?,?,?)
-        UNION ALL SELECT 1 FROM account_daily WHERE (project_id,platform,account)=(?,?,?) LIMIT 1''',
-        (*key, *key)).fetchone() is not None
-
-
-@app.put('/api/projects/{project_id}/platform-accounts/manage')
-def change_platform_account(project_id: int, form: PlatformAccountChange):
-    """更换本地账号标识并迁移日报。自动同步可能重新导入远端旧名。"""
-    source = (project_id, *platform_identity(form))
-    target = platform_identity(PlatformAccount(platform=form.new_platform, account=form.new_account))
-    with database() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        if not account_exists(conn, source):
-            raise HTTPException(404, '账号不存在')
-        if source[1:] != target:
-            if account_exists(conn, (project_id, *target)):
-                raise HTTPException(409, '目标平台已有同名账号')
-            if source[1] != target[0]:
-                conn.execute('UPDATE platform_accounts SET platform_uid=NULL WHERE (project_id,platform,account)=(?,?,?)', source)
-            conn.execute('DELETE FROM reporting_aliases WHERE (project_id,platform,account)=(?,?,?) AND (destination_platform,destination_account)=(?,?)', (project_id,*target,*source[1:]))
-            if conn.execute('SELECT 1 FROM reporting_aliases WHERE (project_id,platform,account)=(?,?,?)',(project_id,*target)).fetchone():
-                raise HTTPException(409, '目标名称属于其他账号的历史标识')
-            conn.execute('UPDATE reporting_aliases SET destination_platform=?,destination_account=? WHERE (project_id,destination_platform,destination_account)=(?,?,?)', (*target,*source))
-            conn.execute('INSERT INTO reporting_aliases VALUES(?,?,?,?,?)', (*source,*target))
-            for table in ('platform_accounts', 'account_daily', 'reporting_periods'):
-                conn.execute(f'''UPDATE {table} SET platform=?, account=?
-                    WHERE project_id=? AND platform=? AND account=?''', (*target, *source))
-    return {'saved': True}
-
-
-@app.delete('/api/projects/{project_id}/platform-accounts/manage')
-def delete_platform_account(project_id: int, form: PlatformAccount, expected_reports: int | None = Query(None, ge=0)):
-    """删除本地账号及其全部日报。自动同步可能重新导入远端旧名。"""
-    key = (project_id, *platform_identity(form))
-    with database() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        if not account_exists(conn, key):
-            raise HTTPException(404, '账号不存在')
-        if expected_reports is not None:
-            count = conn.execute('SELECT COUNT(*) FROM account_daily WHERE (project_id,platform,account)=(?,?,?)', key).fetchone()[0]
-            if count != expected_reports:
-                raise HTTPException(409, '确认期间历史日报数量发生变化，请重新核对后删除')
-        conn.execute('DELETE FROM reporting_aliases WHERE (project_id,destination_platform,destination_account)=(?,?,?)', key)
-        for table in ('platform_accounts', 'account_daily','reporting_periods'):
-            conn.execute(f'DELETE FROM {table} WHERE project_id=? AND platform=? AND account=?', key)
-    return {'deleted': True}
-
-
-@app.put('/api/projects/{project_id}/account-daily')
-def save_account_day(project_id: int, report: AccountDay, preview: bool = False, preview_id: str | None = None):
-    with database() as conn:
-        conn.execute('BEGIN' if preview else 'BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        if preview or preview_id is not None:
-            row = account_day_diff(conn, project_id, report)
-            key = integrations.fingerprint([project_id, row, report.model_dump(mode='json')])
-            if preview:
-                return dict(row=row, preview_id=key)
-            if key != preview_id:
-                raise HTTPException(409, '记录已变化，请重新预览')
-        write_account_day(conn, project_id, report)
-    return {'saved': True}
-
-
-def account_day_diff(conn, project, report):
-    platform, account = account_reporting.resolve(conn, project, *platform_identity(report))
-    day = report.day.isoformat()
-    old = conn.execute('SELECT * FROM account_daily WHERE (project_id,platform,account,day)=(?,?,?,?)',
-                       (project, platform, account, day)).fetchone()
-    changes = {field: [old[field], getattr(report, field)] for field in ('views','published','engagements','followers')
-               if old and old[field] != getattr(report, field)}
-    return dict(platform=platform, account=account, day=day, changes=changes,
-                status='新增' if not old else '覆盖' if changes else '相同')
-
-
-def write_account_day(conn, project_id, report):
-    platform, account = account_reporting.resolve(conn, project_id, *platform_identity(report))
-    conn.execute('''INSERT INTO account_daily VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(project_id,platform,account,day) DO UPDATE SET
-            followers=excluded.followers, views=excluded.views,
-            engagements=excluded.engagements, published=excluded.published''',
-            (project_id, platform, account, report.day.isoformat(), report.followers,
-             report.views, report.engagements, report.published))
-
-
-DailyCount = Annotated[int, Field(strict=True, ge=0, le=10**12)]
-
-
-class DouyinDaily(BaseModel, extra='forbid'):
-    account: str = Field(min_length=1, max_length=100)
-    platform_uid: str = Field(min_length=1, max_length=200)
-    day: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
-    followers: DailyCount
-    published: int = Field(strict=True, ge=0, le=10**8)
-    views: DailyCount
-    likes: DailyCount
-    comments: DailyCount
-    shares: DailyCount
-
-
-@app.post('/api/projects/{project_id}/douyin-daily')
-def save_douyin_daily(project_id: int, report: DouyinDaily):
-    account, uid = report.account.strip(), report.platform_uid.strip()
-    if not account or not uid:
-        raise HTTPException(422, '账号名称和平台 UID 不能为空')
-    try:
-        day = date.fromisoformat(report.day)
-    except ValueError as exc:
-        raise HTTPException(422, '日期无效') from exc
-    engagements = report.likes + report.comments + report.shares
-    if engagements > 10**12:
-        raise HTTPException(422, '互动总数超出范围')
-    with database() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        resolved_platform, account = account_reporting.resolve(conn, project_id, '抖音', account)
-        if resolved_platform != '抖音':
-            raise HTTPException(409, '此历史名称已迁移到其他平台，请核对账号')
-        bound = conn.execute('''SELECT account FROM platform_accounts
-            WHERE project_id=? AND platform='抖音' AND platform_uid=?''', (project_id, uid)).fetchone()
-        if bound and bound['account'] != account:
-            raise HTTPException(409, '抖音 UID 已绑定其他账号名称，请核对账号')
-        if not bound:
-            history = conn.execute('''SELECT 1 FROM account_daily
-                WHERE project_id=? AND platform='抖音' AND account=? LIMIT 1''', (project_id, account)).fetchone()
-            if history:
-                raise HTTPException(409, '同名账号已有日报，无法确认归属，请核对并使用独立账号名称')
-            saved = conn.execute('''INSERT INTO platform_accounts(project_id,platform,account,platform_uid)
-                VALUES(?,'抖音',?,?) ON CONFLICT(project_id,platform,account) DO UPDATE SET
-                platform_uid=excluded.platform_uid WHERE platform_accounts.platform_uid IS NULL''',
-                (project_id, account, uid))
-            if not saved.rowcount:
-                raise HTTPException(409, '此账号已绑定其他抖音 UID')
-        write_account_day(conn, project_id, AccountDay(platform='抖音', account=account, day=day,
-            followers=report.followers, published=report.published, views=report.views, engagements=engagements))
-    return {'saved': True}
-
-
-class AccountImport(PlatformAccount):
-    content: str = Field(min_length=1, max_length=250000)
-
-
-@app.post('/api/projects/{project_id}/account-import')
-def import_account_csv(project_id: int, source: AccountImport, preview: bool = False, preview_id: str | None = None):
-    from pydantic import ValidationError
-    columns = {'日期':'day', '粉丝':'followers', '阅读或播放':'views', '互动':'engagements', '发布':'published'}
-    reader = csv.DictReader(io.StringIO(source.content.lstrip('\ufeff')), strict=True)
-    reports = {}
-    rows = []
-    try:
-        if reader.fieldnames is None or not set(columns).issubset(reader.fieldnames):
-            raise HTTPException(422, 'CSV 表头需要包含：' + '、'.join(columns))
-        if len(set(reader.fieldnames)) != len(reader.fieldnames):
-            raise HTTPException(422, '第 1 行存在重复表头')
-        for row in reader:
-            try:
-                report = AccountDay(platform=source.platform, account=source.account,
-                                **{key:row[label] for label,key in columns.items()})
-            except ValidationError as exc:
-                fields = {error['loc'][0] for error in exc.errors()}
-                error = '、'.join(label for label, key in columns.items() if key in fields) + '无效'
-            else:
-                error = '列数超出表头' if None in row else '日期重复' if report.day in reports else ''
-                if not error:
-                    reports[report.day] = report
-            rows.append(dict(line=reader.line_num, error=error))
-    except csv.Error:
-        rows.append(dict(line=reader.reader.line_num, error='CSV 引号或分隔符无效'))
-    if not rows:
-        raise HTTPException(422, 'CSV 中没有日报记录')
-    with database() as conn:
-        conn.execute('BEGIN' if preview else 'BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        valid = iter(reports.values())
-        for row in rows:
-            if not row['error']:
-                row.update(account_day_diff(conn, project_id, next(valid)))
-        errors = [f"第 {row['line']} 行：{row['error']}" for row in rows if row['error']]
-        key = integrations.fingerprint([project_id, source.model_dump(), rows])
-        if preview:
-            return dict(rows=rows, valid=not errors, preview_id=key)
-        if errors:
-            raise HTTPException(422, '；'.join(errors))
-        if preview_id is not None and preview_id != key:
-            raise HTTPException(409, '记录已变化，请重新预览')
-        for report in reports.values():
-            write_account_day(conn, project_id, report)
-    return {'count':len(reports), 'latest':max(reports).isoformat()}
-
-
-@app.get('/api/projects/{project_id}/account-daily')
-def account_daily(project_id: int, day: date, start: date | None = None):
-    start = start or day
-    if start > day:
-        raise HTTPException(422, '开始日期不能晚于结束日期')
-    params = {'project': project_id, 'start': start.isoformat(), 'day': day.isoformat()}
-    with database() as conn:
-        project_settings(conn, project_id)
-        rows = conn.execute('''WITH accounts AS (SELECT DISTINCT platform, account FROM
-            account_daily WHERE project_id=:project AND day<=:day UNION SELECT platform,account
-            FROM platform_accounts WHERE project_id=:project),
-            totals AS (SELECT platform, account, MAX(day) AS latest_day, SUM(views) AS views,
-                       SUM(engagements) AS engagements, SUM(published) AS published
-                       FROM account_daily WHERE project_id=:project AND day BETWEEN :start AND :day
-                       GROUP BY platform, account)
-            SELECT a.*, d.followers, t.views, t.engagements, t.published,
-                   d.followers - p.followers AS growth FROM accounts a
-            LEFT JOIN totals t USING (platform, account)
-            LEFT JOIN account_daily d ON d.project_id=:project AND d.day=t.latest_day
-                AND d.platform=a.platform AND d.account=a.account
-            LEFT JOIN account_daily p ON p.project_id=:project AND p.day=date(:start,'-1 day')
-                AND p.platform=a.platform AND p.account=a.account
-            ORDER BY a.platform, a.account''', params)
-        accounts = [dict(row) for row in rows]
-        trend = conn.execute('''SELECT day, SUM(views) AS views, COUNT(*) AS reported
-            FROM account_daily WHERE project_id=:project AND day BETWEEN
-                CASE WHEN :start=:day THEN date(:day,'-6 days') ELSE :start END AND :day
-            GROUP BY day ORDER BY day''', params)
-        return {'accounts': accounts, 'trend': [dict(row) for row in trend]}
-
-
 @app.get("/api/projects")
 def projects():
     with database() as conn:
@@ -766,17 +549,8 @@ def insert_run(conn, name, config, materials, **extra):
         (name, json.dumps(payload, ensure_ascii=False), config.get("project_id", 1)),
     )
     run = get_run(conn, cursor.lastrowid)
-    enqueue_snapshot(conn, run)
+    notion_delivery.enqueue_snapshot(conn, run)
     return run
-
-
-def enqueue_snapshot(conn, run):
-    target = run["payload"]["config"].get("notion_database")
-    if target:
-        conn.execute(
-            "INSERT INTO outbox(run_id,target,snapshot) VALUES(?,?,?)",
-            (run["id"], target, notion_snapshot(run)),
-        )
 
 
 def clean(materials, minimum):
@@ -1086,306 +860,6 @@ def assigned_assistant(run_id: int):
         return {'name': assistant['name'] if assistant else None}
 
 
-def topic_rows(data, materials, insights, stage):
-    selected = data.get("topic", {})
-    candidates = data["recommendations"] if "recommendations" in data else [
-        {
-            "key": str(ident),
-            "title": materials[ident]["title"],
-            "ids": [ident],
-            "reason": "有一条可追溯原句",
-        }
-        for ident in insights
-        if ident in materials
-    ]
-    selected_ids = selected.get("ids") or [selected.get("id")]
-    selected_key = selected.get("key") or next(
-        (str(row["key"]) for row in candidates if row["ids"] == selected_ids),
-        str(selected.get("id")) if len(selected_ids) == 1 else "selected",
-    )
-    found = False
-    for candidate in candidates:
-        key = str(candidate["key"])
-        if selected and key == selected_key:
-            yield key, {**candidate, **selected}, "已选"
-            found = True
-        else:
-            yield key, candidate, "候选" if stage == 3 else "未采用"
-    if selected and not found:
-        yield selected_key, selected, "已选"
-
-
-def matching_sentence(body, term, fallback):
-    sentences = re.split(r"(?<=[。！？!?])|(?<=\.)\s+", body)
-    return next((part for part in sentences if term in part.casefold()), fallback)
-
-
-def library_rows(run, kind, compact, query, partial_only=False):
-    data = json.loads(run["payload"])
-    materials = {row["id"]: row for row in data["materials"]}
-    cleaned = {row["id"]: row for row in data["cleaned"]} if run["stage"] >= 2 else {}
-    default_source = data["config"].get("filename") or run["name"]
-    origins = {}
-    for ident, material in materials.items():
-        provenance = material.get("provenance")
-        source = provenance.get("source") if isinstance(provenance, dict) else None
-        origins[ident] = (
-            source if isinstance(source, str) and source else default_source
-        )
-
-    def entry(key, title, names, status, body, **fields):
-        return dict(
-            run_id=run["id"],
-            batch_name=run["name"],
-            key=str(key),
-            title=title,
-            source="、".join(names),
-            status=status,
-            excerpt=body[:160],
-            **fields,
-        )
-
-    def matches(*parts):
-        return not query or any(query in part.casefold() for part in parts)
-
-    if kind == "materials":
-        for ident, row in materials.items():
-            if partial_only and (row.get('raw') or {}).get('processing_status') != 'partial':
-                continue
-            result = cleaned.get(ident, {})
-            body = result.get("body", "")
-            names = [origins[ident]]
-            item = entry(
-                ident,
-                row["title"],
-                names,
-                result.get("reason", "待清洗"),
-                body or row["body"],
-                material_id=ident,
-                created=run["created"],
-            )
-            if not compact:
-                raw = row.get('raw') or {}
-                item.update(original=row["body"], cleaned=body, author=raw.get('author'),
-                            media_links=raw.get('media') if isinstance(raw.get('media'), list) else [],
-                            content_level=raw.get('content_level'), depth_status=raw.get('depth_status'),
-                            detail_error=raw.get('detail_error'), segments=raw.get('segments', []),
-                            source_url=raw.get('url') or raw.get('link'), description_text=raw.get('description_text', ''),
-                            media_part=raw.get('media_part'), media_parts=raw.get('media_parts'),
-                            image_texts=raw.get('image_texts', []), image_observations=raw.get('image_observations', []), visual_frames=raw.get('visual_frames', []),
-                            image_urls=raw.get('image_urls', []), image_assets=raw.get('image_assets', []), frame_assets=raw.get('frame_assets', []), analysis=raw.get('analysis', {}),
-                            analysis_status=raw.get('analysis_status'), evidence=raw.get('evidence', []),
-                            processing_status=raw.get('processing_status'), processing_missing=raw.get('processing_missing', []))
-            yield item, names, matches(row["title"], names[0], row["body"], body)
-        return
-
-    insights = {row["id"]: row["quote"] for row in data.get("insights", [])}
-    drafts = data.get("drafts") or []
-    if kind == "drafts":
-        if not drafts:
-            return
-        version = len(drafts)
-        status = next(
-            (
-                review["decision"]
-                for review in reversed(data.get("reviews", []))
-                if review.get("version") == version
-                and review.get("decision") in ("通过", "退回")
-            ),
-            "待审核",
-        )
-        topics = [("draft", data.get("topic", {}), status)]
-    else:
-        topics = topic_rows(data, materials, insights, run["stage"])
-
-    for key, topic, status in topics:
-        ids = list(
-            dict.fromkeys(
-                ident
-                for ident in topic.get("ids", [topic.get("id")])
-                if ident in materials
-            )
-        )
-        names = list(dict.fromkeys(origins[ident] for ident in ids)) or [default_source]
-        reason = topic.get("reason", "")
-        body = drafts[-1] if kind == "drafts" else reason
-        item = entry(key, topic.get("title", run["name"]), names, status, body)
-        if kind == "drafts":
-            item.update(version=version, updated=data.get("draft_updated"))
-        else:
-            item.update(source_count=len(names), reason=reason)
-        if not compact:
-            evidence = []
-            for ident in ids:
-                row = materials[ident]
-                quote = insights.get(ident, "")
-                if topic.get("term"):
-                    body_text = cleaned.get(ident, {}).get("body", row["body"])
-                    quote = matching_sentence(
-                        body_text, topic["term"].casefold(), quote
-                    )
-                provenance = row.get("provenance") or {}
-                evidence.append(
-                    {
-                        "id": ident,
-                        "title": row["title"],
-                        "quote": quote,
-                        "original": row["body"],
-                        "source": origins[ident],
-                        "run_id": provenance.get("run_id", run["id"]),
-                        "material_id": provenance.get("material_id", ident),
-                    }
-                )
-            item["evidence"] = evidence
-            if kind == 'topics':
-                item.update(reader_signals.editorial_brief(item['title'], evidence))
-        if kind == 'topics':
-            item.update({field:topic[field] for field in ('hook','payoff','reason') if field in topic})
-        matched = matches(item["title"], item["source"], body) or any(
-            matches(materials[ident]["title"], materials[ident]["body"])
-            for ident in ids
-        )
-        yield item, names, matched
-
-
-def initialize_material_index(conn):
-    existing = conn.execute("SELECT 1 FROM sqlite_master WHERE name='material_index_dirty'").fetchone()
-    conn.execute('CREATE TABLE IF NOT EXISTS material_index_dirty(run_id INTEGER PRIMARY KEY)')
-    conn.execute('''CREATE TABLE IF NOT EXISTS material_index(project INTEGER, run_id INTEGER, position INTEGER,
-        material_id INTEGER, source TEXT, status TEXT, partial INTEGER, search TEXT, PRIMARY KEY(run_id,position))''')
-    conn.execute('CREATE INDEX IF NOT EXISTS material_index_project ON material_index(project,run_id DESC,position)')
-    for event in ('INSERT', 'UPDATE'):
-        conn.execute(f'''CREATE TRIGGER IF NOT EXISTS material_dirty_{event} AFTER {event} ON runs BEGIN
-            INSERT OR IGNORE INTO material_index_dirty VALUES(NEW.id); END''')
-    conn.execute('''CREATE TRIGGER IF NOT EXISTS material_index_delete AFTER DELETE ON runs BEGIN
-        DELETE FROM material_index WHERE run_id=OLD.id;
-        DELETE FROM material_index_dirty WHERE run_id=OLD.id; END''')
-    if not existing:
-        conn.execute('INSERT OR IGNORE INTO material_index_dirty SELECT id FROM runs')
-
-
-def indexed_materials(conn, project, query, status, source, partial_only, offset, limit, compact):
-    dirty = '''SELECT r.id,r.name,r.stage,r.created,r.payload FROM material_index_dirty d
-               JOIN runs r ON r.id=d.run_id WHERE r.project_id=?'''
-    if conn.execute('SELECT 1 FROM (' + dirty + ') LIMIT 1', (project,)).fetchone():
-        conn.rollback()
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, project)
-        dirty_ids = [row[0] for row in conn.execute('SELECT id FROM (' + dirty + ')', (project,))]
-        for ident in dirty_ids:
-            run = conn.execute('SELECT * FROM runs WHERE id=?', (ident,)).fetchone()
-            conn.execute('DELETE FROM material_index WHERE run_id=?', (run['id'],))
-            rows = library_rows(run, 'materials', False, '')
-            conn.executemany('INSERT INTO material_index VALUES(?,?,?,?,?,?,?,?)', (
-                (project, run['id'], pos, item['material_id'], names[0], item['status'],
-                 item.get('processing_status') == 'partial', '\x00'.join(
-                     item[field].casefold() for field in ('title','source','original','cleaned')))
-                for pos, (item, names, _) in enumerate(rows)))
-            conn.execute('DELETE FROM material_index_dirty WHERE run_id=?', (run['id'],))
-    scope = ' FROM material_index WHERE project=?' + (' AND partial=1' if partial_only else '')
-    facets = conn.execute('SELECT DISTINCT source,status' + scope, (project,)).fetchall()
-    params = [project]
-    for clause, value in [('source=?', source), ('status=?', status), ('instr(search,?)>0', query)]:
-        if value:
-            scope += ' AND ' + clause
-            params.append(value)
-    total = conn.execute('SELECT count(*)' + scope, params).fetchone()[0]
-    items = []
-    if offset < total:
-        page = conn.execute('SELECT run_id,material_id' + scope + ' ORDER BY run_id DESC,position LIMIT ? OFFSET ?',
-                            [*params, limit, offset]).fetchall()
-        wanted = {}
-        for row in page:
-            wanted.setdefault(row['run_id'], set()).add(row['material_id'])
-        for run_id, ids in wanted.items():
-            run = conn.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
-            items.extend(item for item, _, _ in library_rows(run, 'materials', compact, '') if item['material_id'] in ids)
-    return {'items': items, 'total': total, 'sources': sorted({row[0] for row in facets}),
-            'statuses': sorted({row[1] for row in facets})}
-
-
-@app.get("/api/projects/{project_id}/library/{kind}")
-def project_library(
-    project_id: Annotated[int, Field(ge=1, le=2**63 - 1)],
-    kind: Literal["materials", "topics", "drafts"],
-    q: str = "",
-    status: str = "",
-    source: str = "",
-    compact: bool = False,
-    preview: bool = False,
-    partial_only: bool = False,
-    since: str | None = Query(None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
-    until: str | None = Query(None, pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
-    since_offset: int = Query(0, ge=-840, le=840),
-    until_offset: int = Query(0, ge=-840, le=840),
-    run_id: int | None = Query(None, ge=1, le=2**63 - 1),
-    offset: int = Query(0, ge=0),
-    limit: int = Query(50, ge=1, le=100),
-):
-    items, sources, statuses = [], set(), set()
-    total = 0
-    query = q.strip().casefold()
-    if partial_only and kind != 'materials':
-        raise HTTPException(422, '解析缺项筛选仅适用于素材库')
-    if since or until:
-        if kind != "materials":
-            raise HTTPException(422, "日期筛选仅适用于素材库")
-        try:
-            for bound in (since, until):
-                if bound:
-                    date.fromisoformat(bound)
-        except ValueError as exc:
-            raise HTTPException(422, "请输入有效日期") from exc
-        if since and until and since > until:
-            raise HTTPException(422, "开始日期不能晚于结束日期")
-    with database() as conn:
-        conn.execute("BEGIN")
-        project_settings(conn, project_id)
-        if kind == 'materials' and not preview and run_id is None and not since and not until:
-            return indexed_materials(conn, project_id, query, status, source, partial_only, offset, limit, compact)
-        sql = "SELECT id,name,stage,created,payload FROM runs WHERE project_id=?"
-        params = [project_id]
-        if kind == "materials" and preview:
-            sql += f" AND {INGESTED_RUN}"
-        if since:
-            sql += " AND datetime(created)>=datetime(?, ?)"
-            params.extend([since, f'{since_offset} minutes'])
-        if until:
-            sql += " AND datetime(created)<datetime(?, '+1 day', ?)"
-            params.extend([until, f'{until_offset} minutes'])
-        if kind == "topics":
-            sql += " AND stage=3" if preview and status == "候选" else " AND stage>=3"
-        if run_id is not None:
-            sql += " AND id=?"
-            params.append(run_id)
-        if kind == "drafts":
-            sql += f" AND stage=5 ORDER BY {DRAFT_ORDER} DESC, id DESC"
-        else:
-            sql += " ORDER BY id DESC"
-        for run in conn.execute(sql, params):
-            for item, names, matched in library_rows(run, kind, compact, query, partial_only):
-                if not preview:
-                    sources.update(names)
-                    statuses.add(item["status"])
-                if (
-                    not matched
-                    or (source and source not in names)
-                    or (status and item["status"] != status)
-                ):
-                    continue
-                if offset <= total and len(items) < limit:
-                    items.append(item)
-                    if preview and len(items) == limit:
-                        return {
-                            "items": items,
-                            "total": None,
-                            "sources": [],
-                            "statuses": [],
-                        }
-                total += 1
-    return {"items": items, "total": None if preview else total, "sources": sorted(sources), "statuses": sorted(statuses)}
-
-
 def evidence_text(data, topic):
     ids = set(topic.get("ids", [topic["id"]]))
     term = topic.get("term", "").casefold()
@@ -1616,219 +1090,9 @@ def review_draft(run_id: int, form: Review):
         return persist(conn, run)
 
 
-class Source(BaseModel):
-    platform: str = Field(default="", max_length=80)
-    project_id: int = Field(default=1, ge=1)
-    name: str = Field(min_length=1, max_length=100)
-    kind: Literal["rss", "notion", "web", "api"]
-    address: str = Field(min_length=1, max_length=2000)
-    title_field: str = Field(default="Name", max_length=100)
-    body_field: str = Field(default="Body", max_length=100)
-    minutes: int = Field(default=0, ge=0, le=43200)
-    records_path: str = Field(default="", max_length=200)
-    id_field: str = Field(default="", max_length=100)
-    next_path: str = Field(default="", max_length=200)
-    token_alias: str = Field(
-        default="", max_length=100, pattern=r"^$|^DM_API_TOKEN_[A-Z0-9_]+$"
-    )
-
-
-def read_source(source):
-    if source["kind"] == "rss":
-        return connections.rss(source["address"])
-    if source["kind"] == "web":
-        return connections.webpage(source["address"])
-    if source["kind"] == "api":
-        return connections.json_api(
-            source["address"],
-            source["title_field"],
-            source["body_field"],
-            source["records_path"],
-            source["id_field"],
-            source["next_path"],
-            source["token_alias"],
-        )
-    return connections.notion_rows(
-        source["address"], source["title_field"], source["body_field"]
-    )
-
-
-@app.post("/api/sources/preview")
-def preview_source(form: Source):
-    rows = read_source(form.model_dump())
-    return {"count": len(rows), "sample": rows[:3]}
-
-
-@app.get("/api/sources")
-def sources(project_id: int = 1):
-    with database() as conn:
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id,name,kind,address,minutes,status,platform,title_field,body_field,records_path,id_field,next_path,token_alias FROM sources WHERE project_id=? ORDER BY id",
-                (project_id,),
-            )
-        ]
-
-
-@app.post("/api/sources")
-def add_source(form: Source):
-    with database() as conn:
-        project_settings(conn, form.project_id)
-        cursor = conn.execute(
-            "INSERT INTO sources(project_id,name,kind,address,title_field,body_field,minutes,records_path,id_field,next_path,token_alias,platform) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                form.project_id,
-                form.name,
-                form.kind,
-                form.address,
-                form.title_field,
-                form.body_field,
-                form.minutes,
-                form.records_path,
-                form.id_field,
-                form.next_path,
-                form.token_alias,
-                form.platform.strip(),
-            ),
-        )
-        return {"id": cursor.lastrowid}
-
-
-@app.put('/api/sources/{source_id}')
-def update_source(source_id: int, form: Source):
-    with database() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, form.project_id)
-        row = conn.execute('SELECT * FROM sources WHERE id=? AND project_id=?',
-                           (source_id, form.project_id)).fetchone()
-        if not row:
-            raise HTTPException(404, '当前项目找不到这个资料来源')
-        if row['lease_until'] and row['lease_until'] > time.time():
-            raise HTTPException(409, '来源正在采集，请完成后再修改')
-        config = form.model_dump(exclude={'project_id'})
-        fields = tuple(config)
-        conn.execute('UPDATE sources SET ' + ','.join(key + '=?' for key in fields) +
-                     ",due=?,status='配置已更新，等待采集' WHERE id=? AND project_id=?",
-                     (*config.values(), time.time() + form.minutes * 60, source_id, form.project_id))
-    return {'saved': True, 'id': source_id}
-
-
-@app.delete('/api/sources/{source_id}')
-def remove_source(source_id: int, project_id: int):
-    with database() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        project_settings(conn, project_id)
-        row = conn.execute('SELECT lease_until FROM sources WHERE id=? AND project_id=?',
-                           (source_id, project_id)).fetchone()
-        if not row:
-            raise HTTPException(404, '当前项目找不到这个资料来源')
-        if row['lease_until'] and row['lease_until'] > time.time():
-            raise HTTPException(409, '来源正在采集，请完成后再移除')
-        conn.execute('DELETE FROM seen WHERE source=?', (source_id,))
-        conn.execute('DELETE FROM sources WHERE id=? AND project_id=?', (source_id, project_id))
-    return {'removed': True, 'materials_retained': True}
-
-
-class Interval(BaseModel):
-    platform: str | None = Field(default=None,max_length=80)
-    minutes: int = Field(ge=0, le=43200)
-
-
-@app.put("/api/sources/{source_id}/interval")
-def interval(source_id: int, form: Interval):
-    with database() as conn:
-        if not conn.execute(
-            "UPDATE sources SET minutes=?,due=?,platform=coalesce(?,platform) WHERE id=?",
-            (form.minutes, time.time() + 60 * form.minutes, form.platform, source_id),
-        ).rowcount:
-            raise HTTPException(404, "来源不存在")
-    return form
-
-
-@app.post("/api/sources/{source_id}/refresh")
-def refresh(source_id: int):
-    lease = uuid.uuid4().hex
-    with database() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM sources WHERE id=?", (source_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "来源不存在")
-        source = dict(row)
-        if source["lease_until"] > time.time():
-            raise HTTPException(409, "该来源正在采集")
-        conn.execute(
-            "UPDATE sources SET lease=?,lease_until=?,status=? WHERE id=?",
-            (lease, time.time() + 600, "正在采集", source_id),
-        )
-    try:
-        rows = read_source(source)
-        with database() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if not conn.execute(
-                "SELECT id FROM sources WHERE id=? AND lease=?", (source_id, lease)
-            ).fetchone():
-                raise HTTPException(409, "本次采集已由新任务接管")
-            materials = []
-            updated = 0
-            for record in rows:
-                fingerprint = connections.digest(
-                    json.dumps(record, ensure_ascii=False, sort_keys=True)
-                )
-                old = conn.execute(
-                    "SELECT hash FROM seen WHERE source=? AND key=?",
-                    (source_id, record["key"]),
-                ).fetchone()
-                if old and old["hash"] == fingerprint:
-                    continue
-                updated += int(old is not None)
-                conn.execute(
-                    "INSERT OR REPLACE INTO seen VALUES(?,?,?)",
-                    (source_id, record["key"], fingerprint),
-                )
-                materials.append(
-                    {
-                        "id": len(materials) + 1,
-                        "title": record["title"],
-                        "body": record["body"],
-                        "raw": record,
-                    }
-                )
-            run = None
-            if materials:
-                config = {
-                    "filename": source["name"],
-                    "project_id": source["project_id"],
-                    "source_id": source_id,
-                    "format": source["kind"],
-                }
-                run = insert_run(conn, source["name"], config, materials)
-                stage_bots.dispatch_collected_run(conn, run, 'cleaning')
-            status = f"读取 {len(rows)} · 新增 {len(materials) - updated} · 更新 {updated} · 重复 {len(rows) - len(materials)}"
-            conn.execute("""INSERT INTO batches(project_id,source_id,run_id,name,received,added,updated,duplicates)
-                VALUES(?,?,?,?,?,?,?,?)""", (source['project_id'],source_id,run['id'] if run else None,
-                source['name'],len(rows),len(materials)-updated,updated,len(rows)-len(materials)))
-            conn.execute(
-                "UPDATE sources SET status=?,lease=NULL,lease_until=0,due=?+60*minutes WHERE id=?",
-                (status, time.time(), source_id),
-            )
-            return {"run": run, "status": status}
-    except Exception as exc:
-        message = exc.detail if isinstance(exc, HTTPException) else "来源处理失败"
-        with database() as conn:
-            released = conn.execute(
-                "UPDATE sources SET status=?,lease=NULL,lease_until=0,due=?+60*minutes WHERE id=? AND lease=?",
-                (message, time.time(), source_id, lease),
-            )
-            if released.rowcount:
-                conn.execute("INSERT INTO batches(project_id,source_id,name,error) VALUES(?,?,?,?)",
-                             (source['project_id'],source_id,source['name'],str(message)))
-        raise
-
-
 def schedule(stop):
     while not stop.wait(5):
-        process_outbox()
+        notion_delivery.process_outbox(database)
         if hasattr(app.state, 'collect_due'):
             app.state.collect_due(stop)
         with database() as conn:
@@ -1840,15 +1104,11 @@ def schedule(stop):
             if stop.is_set():
                 return
             try:
-                refresh(row["id"])
+                source_routes.refresh_source(row["id"], database, insert_run)
             except (HTTPException, ValueError, KeyError, sqlite3.Error) as exc:
                 logging.getLogger(__name__).warning(
                     "来源 %s 刷新失败 (%s)", row["id"], type(exc).__name__
                 )
-
-
-class Destination(BaseModel):
-    database: str = Field(min_length=1, max_length=100)
 
 
 @app.get("/api/connections")
@@ -1898,314 +1158,6 @@ def check_connection(form:ConnectionCheck):
     return {'message':'已找到 OCR 工具。可导入扫描 PDF 验证语言与识别结果。'}
 
 
-def notion_snapshot(run):
-    return json.dumps(
-        {
-            "schema": 1,
-            "name": run["name"],
-            "stage": run["stage"],
-            "payload": run["payload"],
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-
-
-def read_snapshot(page):
-    result = connections.notion("GET", f"blocks/{page}/children?page_size=100")
-    chunks = []
-    for block in result["results"]:
-        if block["type"] != "code":
-            raise HTTPException(409, "远端内容已变更，请人工核对")
-        chunks.extend(span["plain_text"] for span in block["code"]["rich_text"])
-    if result.get("has_more"):
-        raise HTTPException(409, "远端内容长度不符")
-    return "".join(chunks)
-
-
-class RestorePage(BaseModel):
-    page_id: str
-    project_id: int = Field(ge=1)
-    preview_id: str | None = Field(default=None, min_length=64, max_length=64)
-
-
-def validate_library_snapshot(data, material_count):
-    candidates = data.get("recommendations", [])
-    if (
-        not isinstance(data["config"], dict)
-        or not isinstance(candidates, list)
-        or not isinstance(data["config"].get("filename", ""), str)
-    ):
-        raise TypeError()
-    keys = set()
-    for candidate in candidates:
-        if not isinstance(candidate, dict) or not isinstance(
-            candidate.get("key"), (str, int)
-        ):
-            raise TypeError()
-        key = str(candidate["key"])
-        if key in keys or not key or not candidate.get("ids"):
-            raise ValueError()
-        keys.add(key)
-    for topic in [*candidates, *([data["topic"]] if "topic" in data else [])]:
-        if not isinstance(topic, dict) or not isinstance(topic.get("title"), str):
-            raise TypeError()
-        ids = topic.get("ids", [topic.get("id")])
-        if (
-            not isinstance(ids, list)
-            or not ids
-            or not all(
-                type(ident) is int and 1 <= ident <= material_count for ident in ids
-            )
-            or not all(
-                isinstance(topic.get(field, ""), str) for field in ("term", "reason")
-            )
-        ):
-            raise ValueError()
-    reviews = data.get("reviews", [])
-    if not isinstance(reviews, list) or not all(
-        isinstance(row, dict) for row in reviews
-    ):
-        raise ValueError()
-    stamp = data.get("draft_updated")
-    if stamp is not None:
-        stamp = datetime.fromisoformat(stamp)
-        data["draft_updated"] = stamp.replace(tzinfo=stamp.tzinfo or UTC).astimezone(UTC).isoformat()
-
-
-@app.post("/api/notion/restore")
-def restore_page(form: RestorePage, preview: bool = False):
-    page = connections.database_id(form.page_id)
-    try:
-        snapshot = read_snapshot(page)
-        saved = json.loads(snapshot)
-        data = saved["payload"]
-        stage = saved["stage"]
-        if saved["schema"] != 1 or type(stage) is not int or stage not in range(1, 6):
-            raise ValueError()
-        materials = data["materials"]
-        if not isinstance(materials, list) or not 1 <= len(materials) <= 2000:
-            raise ValueError()
-        if not all(
-            item["id"] == index
-            and isinstance(item["body"], str)
-            and isinstance(item["title"], str)
-            for index, item in enumerate(materials, 1)
-        ):
-            raise ValueError()
-        config = data["config"]
-        validate_library_snapshot(data, len(materials))
-        rules = Rules(**config).model_dump()
-        if stage >= 2 and (
-            len(data["cleaned"]) != len(materials)
-            or not all(
-                isinstance(row["reason"], str)
-                and isinstance(row["body"], str)
-                and row["id"] == index
-                for index, row in enumerate(data["cleaned"], 1)
-            )
-        ):
-            raise ValueError()
-        if stage >= 3 and not all(
-            isinstance(row["quote"], str) and 1 <= row["id"] <= len(materials)
-            for row in data["insights"]
-        ):
-            raise ValueError()
-        if stage >= 4 and (
-            not isinstance(data["topic"]["title"], str)
-            or not any(row["id"] == data["topic"]["id"] for row in data["insights"])
-        ):
-            raise ValueError()
-        if stage == 5 and (
-            not data["drafts"]
-            or not isinstance(data["drafts"], list)
-            or not all(isinstance(draft, str) for draft in data["drafts"])
-        ):
-            raise ValueError()
-    except (KeyError, ValueError, TypeError) as exc:
-        raise HTTPException(422, "页面缺少有效的 DM 快照或版本不兼容") from exc
-    with database() as conn:
-        project_settings(conn, form.project_id)
-        preview_id = integrations.fingerprint([form.project_id, page, snapshot])
-        if preview:
-            return {'preview_id': preview_id, 'page': page, 'project_id': form.project_id,
-                    'name': str(saved.get('name', '恢复运行')), 'version': len(data.get('drafts', []))}
-        if form.preview_id is not None and form.preview_id != preview_id:
-            raise HTTPException(409, '目标或远端快照已变化，请重新预览')
-        data["config"] = {
-            **config,
-            **rules,
-            "project_id": form.project_id,
-            "notion_database": "",
-        }
-        data["restored_from"] = page
-        data.pop('parent', None)
-        cursor = conn.execute(
-            "INSERT INTO runs(name,stage,payload,project_id) VALUES(?,?,?,?)",
-            (
-                str(saved.get("name", "恢复运行")),
-                stage,
-                json.dumps(data, ensure_ascii=False),
-                form.project_id,
-            ),
-        )
-        restored_id = cursor.lastrowid
-        for item in materials:
-            old = item.get('provenance')
-            if old:
-                source = old.get('source') if isinstance(old, dict) else None
-                item['provenance'] = {'run_id': restored_id, 'material_id': item['id'],
-                                      'source': source or config.get('filename'), 'title': item['title']}
-        conn.execute('UPDATE runs SET payload=? WHERE id=?', (json.dumps(data, ensure_ascii=False), restored_id))
-        return get_run(conn, restored_id)
-
-
-@app.post("/api/runs/{run_id}/notion")
-def deliver(run_id: int, dest: Destination):
-    run = detail(run_id)
-    return write_snapshot(run_id, run["name"], notion_snapshot(run), dest.database)
-
-
-def write_snapshot(run_id, name, snapshot, database_name):
-    dbid = connections.database_id(database_name)
-    chunks = [
-        snapshot[offset : offset + 950] for offset in range(0, len(snapshot), 950)
-    ]
-    if len(chunks) > 100 or len(snapshot.encode()) > 350000:
-        raise HTTPException(422, "快照超过 Notion 单页容量，请使用本地备份")
-    props = connections.notion("GET", "databases/" + dbid)["properties"]
-    title_field = next(
-        (name for name, prop in props.items() if prop["type"] == "title"), None
-    )
-    if not title_field:
-        raise HTTPException(422, "目标库缺少标题属性")
-    fingerprint = connections.digest(snapshot)
-    with database() as conn:
-        workspace = conn.execute("SELECT id FROM workspace").fetchone()["id"]
-        key = f"{dbid}/{workspace}/{run_id}/{fingerprint}"
-        name = f"{name[:80]} · DM {workspace[:10]}-{run_id}-{fingerprint[:20]}"
-        claimed = conn.execute(
-            "INSERT OR IGNORE INTO deliveries VALUES(?,NULL,'pending')", (key,)
-        ).rowcount
-        receipt = conn.execute(
-            "SELECT page FROM deliveries WHERE key=?", (key,)
-        ).fetchone()
-    page = receipt["page"]
-    if not page:
-        query = {"filter": {"property": title_field, "title": {"equals": name}}}
-        try:
-            matches = connections.notion("POST", f"databases/{dbid}/query", query)[
-                "results"
-            ]
-        except HTTPException:
-            if claimed:
-                with database() as conn:
-                    conn.execute(
-                        "DELETE FROM deliveries WHERE key=? AND page IS NULL", (key,)
-                    )
-            raise
-        if len(matches) > 1:
-            raise HTTPException(409, "找到多个同名快照，请人工对账")
-        if matches:
-            page = matches[0]["id"]
-        elif not claimed:
-            raise HTTPException(409, "先前写入结果待确认；尚未查到快照，请稍后再对账")
-        else:
-            rich = lambda text: [{"type": "text", "text": {"content": text}}]
-            blocks = [
-                {
-                    "object": "block",
-                    "type": "code",
-                    "code": {"language": "json", "rich_text": rich(chunk)},
-                }
-                for chunk in chunks
-            ]
-            page = connections.notion(
-                "POST",
-                "pages",
-                {
-                    "parent": {"database_id": dbid},
-                    "properties": {title_field: {"title": rich(name)}},
-                    "children": blocks,
-                },
-            )["id"]
-        with database() as conn:
-            conn.execute("UPDATE deliveries SET page=? WHERE key=?", (page, key))
-    if read_snapshot(page) != snapshot:
-        raise HTTPException(409, "远端快照与当前版本不同，已保留远端内容")
-    with database() as conn:
-        conn.execute("UPDATE deliveries SET status='verified' WHERE key=?", (key,))
-    return {"page": page, "status": "已保存并回读核实", "hash": fingerprint}
-
-
-def process_outbox():
-    with database() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        job = conn.execute(
-            "SELECT * FROM outbox WHERE state IN ('待同步','同步中') AND lease_until<? ORDER BY id LIMIT 1",
-            (time.time(),),
-        ).fetchone()
-        if not job:
-            return
-        conn.execute(
-            "UPDATE outbox SET state='同步中',lease_until=? WHERE id=?",
-            (time.time() + 300, job["id"]),
-        )
-    try:
-        write_snapshot(
-            job["run_id"],
-            json.loads(job["snapshot"])["name"],
-            job["snapshot"],
-            job["target"],
-        )
-        state, error = "已核实", ""
-    except (HTTPException, KeyError, ValueError, sqlite3.Error) as exc:
-        state, error = (
-            "待处理",
-            str(exc.detail) if isinstance(exc, HTTPException) else "连接器未完成写入",
-        )
-    with database() as conn:
-        conn.execute(
-            "UPDATE outbox SET state=?,error=?,lease_until=0 WHERE id=?",
-            (state, error, job["id"]),
-        )
-
-
-@app.get("/api/runs/{run_id}/sync")
-def sync_state(run_id: int):
-    with database() as conn:
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id,state,error FROM outbox WHERE run_id=? ORDER BY id DESC",
-                (run_id,),
-            )
-        ]
-
-
-@app.post("/api/runs/{run_id}/sync")
-def retry_sync(run_id: int):
-    with database() as conn:
-        conn.execute(
-            "UPDATE outbox SET state='待同步',error='' WHERE run_id=? AND state='待处理'",
-            (run_id,),
-        )
-    return {"status": "已重新排队"}
-
-
-@app.get("/api/runs/{run_id}/receipts")
-def receipts(run_id: int):
-    with database() as conn:
-        workspace = conn.execute("SELECT id FROM workspace").fetchone()["id"]
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT page,status FROM deliveries WHERE key LIKE ?",
-                (f"%/{workspace}/{run_id}/%",),
-            )
-        ]
-
-
 draft_archive.mount(app, database, get_run, project_settings)
 reader_signals.mount(app, database, project_settings)
 stage_bots.mount(app, database, project_settings, get_run, insert_run, persist)
@@ -2213,8 +1165,13 @@ peer_report.mount(app, database, project_settings)
 service_credentials.mount(app, ROOT)
 online_libraries.mount(app, database, project_settings, insert_run)
 processing_settings.mount(app, ROOT)
-integrations.mount(app, database, project_settings, AccountDay, write_account_day, get_run)
-account_reporting.mount(app, database, project_settings, account_exists)
+account_routes.mount(app, database, project_settings)
+source_routes.mount(app, database, project_settings, insert_run)
+workbench_library.mount(app, database, project_settings)
+notion_delivery.mount(app, database, project_settings, detail, get_run, Rules)
+notion_kb.mount(app, database, project_settings)
+integrations.mount(app, database, project_settings, account_routes.AccountDay, account_routes.write_account_day, get_run)
+account_reporting.mount(app, database, project_settings, account_routes.account_exists)
 mount_collection(app, database, insert_run, project_settings)
 collection_tasks.mount(app, database, insert_run, project_settings, clean, persist)
 mount_references(app, database, project_settings, topic_rows)

@@ -10,8 +10,15 @@ export function collectPage(task, expectedUrl, knownIds, advance = false) {
     x: ['[data-testid="primaryColumn"]','article[data-testid="tweet"]','x.com',/^\/([\w]+)\/status\/(\d+)\/?$/],
   };
   const [root,card,host,pattern] = specs[task.platform];
-  const visible = node => !!node?.getClientRects().length && getComputedStyle(node).visibility === 'visible';
-  const text = node => visible(node) ? (node.innerText || '').trim() : '';
+    const visible = node => !!node?.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+    const text = node => visible(node) ? (node.innerText || '').trim() : '';
+    const parseMetric = raw => {
+      const m = String(raw || '').trim().replace(/,/g, '').match(/^(\d+(?:\.\d+)?)\s*([万亿wWkKmM])?\+?$/);
+      if (!m) return null;
+      const units = {'万': 1e4, w: 1e4, W: 1e4, '亿': 1e8, k: 1e3, K: 1e3, m: 1e6, M: 1e6};
+      const val = Math.round(Number(m[1]) * (m[2] ? units[m[2]] : 1));
+      return Number.isSafeInteger(val) && val >= 0 ? val : null;
+    };
   if ([...document.querySelectorAll('[aria-modal="true"], dialog[open], [role="dialog"]')].some(visible)) return {items:[],next:null};
   const accountNames = {bilibili:'.upinfo-detail__top .nickname',tiktok:'[data-e2e="user-title"]',xiaohongshu:'.user-info .user-name',douyin:'[data-e2e="user-info"] h1'};
   const profileName = task.mode === 'account' && accountNames[task.platform] ? text(document.querySelector(accountNames[task.platform])) : '';
@@ -43,6 +50,19 @@ export function collectPage(task, expectedUrl, knownIds, advance = false) {
     if (task.platform === 'xiaohongshu') path = `/explore/${external_id}`;
     if (task.platform === 'instagram') path = `/${m[1]}/${external_id}/`;
     const record = {external_id,title,body,url:u.origin + path,author};
+    const metricMap = {
+      likes: '[data-testid="like"], [data-e2e*="like-count"], .like-wrapper .count, .bili-video-card__stats--item.like, [class*="like-count"]',
+      collects: '[data-testid="bookmark"], [data-e2e*="collect-count"], .collect-wrapper .count',
+      comments: '[data-testid="reply"], [data-e2e*="comment-count"], .chat-wrapper .count, .bili-video-card__stats--item.danmu',
+      shares: '[data-testid="retweet"], [data-e2e*="share-count"]',
+      views: '.bili-video-card__stats--item:first-child, [data-e2e="video-views"], a[href$="/analytics"]'
+    };
+    const metrics = {};
+    for (const [k, sel] of Object.entries(metricMap)) {
+      const val = parseMetric(field(sel));
+      if (val !== null) metrics[k] = val;
+    }
+    if (Object.keys(metrics).length) record.metrics = metrics;
     if (task.platform === 'xiaohongshu' && u.searchParams.get('xsec_token')) record.access_url = u.href;
     seen.set(external_id,record);
     if (seen.size >= remaining) break;

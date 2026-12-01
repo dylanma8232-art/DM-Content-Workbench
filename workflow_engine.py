@@ -81,6 +81,9 @@ def clean(materials, config):
         raise HTTPException(422, '人工决定须为编号到 keep 或 exclude 的映射')
     excludes = _terms(config.get('exclude_terms', ''))
     title_excludes = _terms(config.get('exclude_title_terms', ''))
+    official_excludes = (_terms(config.get('official_terms', ''))
+                         if config.get('format') == 'platform' and config.get('exclude_official_news')
+                         and config.get('signal_lane') in ('trend', 'peer') else [])
     exact, features, postings, results = {}, {}, defaultdict(set), []
     for item in materials:
         body = item.get('body', '')
@@ -96,6 +99,12 @@ def clean(materials, config):
         excluded = next((t for t in excludes if t.casefold() in body.casefold()), None)
         title = str(item.get('title') or '').casefold()
         excluded_title = next((term for term in title_excludes if term.casefold() in title), None)
+        has_question_comment = any(
+            isinstance(c, dict) and re.search(r'[?？]|怎么|如何|为什么|卡在|报错|不会|求助', str(c.get('quote') or ''))
+            for c in (raw.get('reader_comments') or [])
+        )
+        official_hit = (next((term for term in official_excludes if term.casefold() in (title + ' ' + body[:240].casefold())), None)
+                        if official_excludes and not has_question_comment else None)
         source = item.get('url') or item.get('link') or raw.get('url') or raw.get('link') or raw.get('链接')
         grams = _shingles(body) if mode == 'similar' and not visual else set()
         same = exact.get(identity) if mode != 'off' else None
@@ -117,6 +126,8 @@ def clean(materials, config):
             row.update(reason=f'命中排除词：{excluded}', excluded_term=excluded)
         elif excluded_title:
             row.update(reason=f'标题命中排除词：{excluded_title}', excluded_term=excluded_title)
+        elif official_hit:
+            row.update(reason=f'官方新闻或通告：{official_hit}', excluded_term=official_hit)
         elif config.get('require_source_url') and not re.match(r'^https?://[^/\s]+', str(source or '').strip(), re.I):
             row['reason'] = '缺少来源链接'
         elif same is not None:

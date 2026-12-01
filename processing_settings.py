@@ -28,6 +28,10 @@ class CleaningPreview(BaseModel, extra='forbid'):
     exclude_title_terms: str = Field(max_length=2000)
     remove_links: bool
     require_source_url: bool
+    exclude_official_news: bool = True
+    official_terms: str = Field(default='', max_length=2000)
+    recent_collision_days: int = Field(default=14, ge=0, le=90)
+    collision_threshold: float = Field(default=.55, ge=.3, le=.95)
 
 
 def mount_cleaning_preview(app, database, project_settings):
@@ -129,7 +133,7 @@ def _status():
         'model_key_saved': bool(os.getenv('DM_MODEL_KEY')),
         'asr_key_saved': bool(os.getenv('DM_ASR_KEY')),
         'ocr_enabled': os.getenv('DM_OCR_ENABLED') == '1',
-        'ocr_language': os.getenv('DM_OCR_LANG') or 'eng',
+        'ocr_language': os.getenv('DM_OCR_LANG') or 'chi_sim+eng',
     }
 
 

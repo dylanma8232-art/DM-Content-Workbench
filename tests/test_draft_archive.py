@@ -23,10 +23,10 @@ class RestorePreviewTests(WorkbenchFixture):
         for stage in range(1, 5):
             self.client.post(base + '/advance', json={'stage':stage,'topic_id':1}).raise_for_status()
         original = self.client.get(base).json()
-        snapshot = app.notion_snapshot(original)
+        snapshot = app.notion_delivery.notion_snapshot(original)
         path = '/api/notion/restore'
         form = {'project_id':1, 'page_id':'a' * 32}
-        with patch('app.read_snapshot', return_value=snapshot) as read:
+        with patch('notion_delivery.read_snapshot', return_value=snapshot) as read:
             preview = self.client.post(path + '?preview=true', json=form).json()
             self.assertEqual((preview['project_id'],preview['version'],preview['name']), (1,1,original['name']))
             confirmed = form | {'preview_id':preview['preview_id']}

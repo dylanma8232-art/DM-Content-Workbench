@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="/flow-navigation.css?v=20261127-ux1">
   <link rel="stylesheet" href="/form-layout.css?v=20261127-ux1">
   <link rel="stylesheet" href="/account-overview.css?v=1">
-  <link rel="stylesheet" href="/workbench-next.css?v=20261128-r1">
+  <link rel="stylesheet" href="/workbench-next.css?v=20261201-mt1">
   <link rel="icon" type="image/webp" href="/brand/chestnut-avatar.webp">
 </head>
 <body>
@@ -256,8 +256,8 @@
       </nav>
       <details class="workCard operatorDetails" id="readerSignalEntry"><summary>记录读者原话</summary>
         <form id="readerSignalForm">
-          <div class="pair"><label>采集方向<select name="lane"><option value="own">本号读者提问</option><option value="peer">同赛道账号</option><option value="scene">生活与工作场景</option><option value="trend">站内热议</option></select></label>
-          <label>出处<input name="source_label" required maxlength="120" placeholder="例如：本号昨天的剪辑教程评论区"></label></div>
+          <div class="pair"><label>采集方向<select name="lane"><option value="own">本号读者提问</option><option value="peer">同赛道对标账号</option><option value="trend">站内热议话题</option><option value="ai_material">领域实用素材</option></select></label>
+          <label>出处<input name="source_label" required maxlength="120" placeholder="例如：本号昨天的视频评论区"></label></div>
           <label>读者原话<textarea name="quote" required maxlength="1000" rows="2" placeholder="粘贴一位读者的原话"></textarea></label>
           <label>归到哪个问题（选填）<input name="problem" maxlength="120" placeholder="同一问题可用相同名称，例如：批量修改字幕人名"></label>
           <div class="pair"><label>原帖链接（选填）<input name="source_url" type="url" maxlength="2048" placeholder="https://"></label><label>读者标识（选填）<input name="reader" maxlength="100" placeholder="例如：平台昵称"></label></div>
@@ -269,12 +269,11 @@
       <nav class="sourceWorkspaceTabs" aria-label="素材来源类型" role="tablist"><button type="button" data-config="collectionTasks" role="tab" aria-controls="collectionTasks" aria-selected="true">平台内容</button><button type="button" data-config="onlineLibraries" role="tab" aria-controls="onlineLibraries" aria-selected="false" title="Notion / 飞书资料库">资料库</button><button type="button" data-config="sourcesCard" role="tab" aria-controls="sourcesCard" aria-selected="false">网站与 API</button></nav>
       <section class="workCard" id="collectionTasks">
         <div class="sectionTitle"><div><h2>跟踪账号和话题</h2><p class="cardHintInline">填写要读取的作者或话题。平台作品由本机 Chrome 或 Edge 中的「DM 发布助手」采集。</p></div></div>
-        <details class="operatorDetails"><summary>查看采集逻辑、数量限制和修改入口</summary>
-          <p><strong>一次采什么？</strong> 每个任务跟踪一个平台上的一个账号或话题，每轮最多 1–50 条。这里新建任务默认 20 条。要换平台、账号或话题，请新建任务。</p>
-          <p><strong>每条视频采多少评论？</strong> 每条作品最多回传 20 条当前详情页已加载、能读取的评论，按页面顺序取样。扩展不会翻遍评论区或展开所有回复。相同署名和评论文字只计一次，每条文字最多保留 1000 字符。每件作品可设 0–20 条，默认 20；填 0 关闭评论采集。任务结果逐件显示实收数量和不足原因。X 暂未接入评论读取；其他平台读不到时也可能返回 0 条。</p>
-          <p><strong>什么时候采？</strong> 新建时可选手动、每小时、每 6 小时或每天。已有任务点「修改采集设置」，可填 0–43200 分钟，0 表示手动。平台任务到期后需在浏览器扩展确认本轮采集。</p>
-          <p><strong>重复作品怎么算？</strong> 同一项目按平台和作品编号识别。内容未变会跳过，内容更新可再次入库，较浅的采集结果不会覆盖已有的更完整内容。</p>
-          <p><strong>去哪里改？</strong> 条数、周期、采集账号备注和评论归类在任务卡修改。收到素材后怎么筛，在「配置」里改清洗规则。交给 AI 时，在「配置 → 流程助手」改对应环节的任务说明。</p>
+        <details class="operatorDetails"><summary>查看四维采集策略、图文/视频全量解析与配置入口</summary>
+          <p><strong>四个采集维度分别采什么（名称与获取重点均可在「配置」自定义）？</strong> ① 同赛道对标账号（近几天有热度的图文帖和视频帖）；② 站内热议话题（用户正在讨论追问的话题，自动排除无痛点的纯官方新闻）；③ 本号读者提问；④ 领域实用素材（新工具、实测案例、工作流方法拆解等）。</p>
+          <p><strong>图文和视频解析到什么深度？</strong> 每个维度都完整解析内容本身（发了什么、表达了什么）：必读<strong>标题 + 正文/图片文字识别（OCR）/ 视频字幕或语音转写 + 关键画面观察 + 赞、藏、评、转、播可见数据 + 评论区真实原话</strong>（含小红书、抖音、B站、X 等全平台可见评论）。</p>
+          <p><strong>什么时候采与去重？</strong> 新建时可选手动、每小时、每 6 小时或每天。同一项目按平台与作品编号去重；内容更新可再次入库，浅层列表数据绝不覆盖已有的深层详情与转写。</p>
+          <p><strong>去哪里自定义你的赛道与规则？</strong> 在「配置 → 清洗、分析、选题与成稿 → 赛道与四维采集」填写你的赛道名称、四个维度的名称与获取标准，以及喂给下游 AI 的防扑街创作铁律。</p>
         </details>
         <details id="collectionGuide" class="operatorDetails"><summary>如何安装助手并开始采集？</summary><ol>
           <li>在运行工作台的电脑上，打开工作台启动器显示的本机地址（默认端口 8765）。</li>
@@ -436,8 +435,8 @@
 
       <section class="workCard" aria-labelledby="linkImportTitle">
         <h2 id="linkImportTitle">单条链接入库</h2>
-        <label>公开网页或 X 帖子链接<input id="singleLinkUrl" type="url" maxlength="4000" placeholder="https://…"></label>
-        <p class="cardHint">X 帖子通过 FxTwitter 读取公开正文和媒体地址。预览后确认，才会保存到当前项目。</p>
+        <label>公开网页或 X 帖子 / 长文链接<input id="singleLinkUrl" type="url" maxlength="4000" placeholder="https://…"></label>
+        <p class="cardHint">支持公开网页、X 推文与 X Article 长文（自动提取完整章节正文、代码块、媒体与可见赞转评浏览数据）。预览确认后入库。</p>
         <button type="button" id="singleLinkPreview">预览链接</button>
         <div id="singleLinkResult" aria-live="polite"></div>
       </section>
@@ -516,9 +515,10 @@
           <button type="button" id="settingsWelcome" hidden>首次初始化</button>
           <a href="#projectRuleSummary">本项目规则一览</a>
           <button type="button" data-config="collectionTasks">管理平台采集</button>
-          <a href="#onlineLibraries">Notion / 飞书资料库</a>
+          <a href="#onlineLibraries">Notion / 飞书资料库导入</a>
+          <a href="#notionKbPanel">Notion 数据库同步</a>
           <a href="#storageSettings">本机数据保存</a>
-          <a href="#reportConnector">日报导入接口</a><a href="#draftConnector">稿件发送接口</a>
+          <a href="#reportConnector">日报导入接口</a><a href="#draftConnector">稿件发送接口</a><a href="#feishuConnector">飞书机器人通知</a>
           <a href="#rulesCard">清洗、分析、选题与成稿</a>
           <a href="#stageBots">流程助手 · AI 与 Bot</a>
           <a href="#connectionSettings">模型与多媒体服务</a>
@@ -575,13 +575,41 @@
         <p id="onlineLibraryStatus" role="status" aria-live="polite"></p><div id="onlineLibraryList"></div>
       </section>
       </section>
+      <section id="notionKbPanel" class="workCard">
+        <div class="ph"><h2>Notion 知识库同步（把采集数据与选题直接存入 Notion）</h2><small>完全可选 · 默认存本机</small></div>
+        <p id="notionKbStats" class="fieldHelp">可选功能：默认数据保存在本机（或你指定的任意本地文件夹）。若你想把 Notion 当成采集与选题数据库，在 Notion 数据库右上角「… → Connections」授权你的集成后粘贴链接即可，支持填同一个或两个独立数据库。</p>
+        <form id="notionKbForm">
+          <label>Notion 集成密钥（Internal Integration Secret）
+            <input type="password" name="token" autocomplete="new-password" maxlength="4096" placeholder="粘贴 ntn_… 或 secret_… 密钥">
+          </label>
+          <div class="pair">
+            <label>采集素材库 · Notion 数据库链接或 32 位 ID（选填）
+              <input name="materials_database" maxlength="2048" placeholder="https://www.notion.so/…（每次采集的图文/视频解析与评论写入此处）">
+            </label>
+            <label>每日选题库 · Notion 数据库链接或 32 位 ID（可填同一链接）
+              <input name="topics_database" maxlength="2048" placeholder="https://www.notion.so/…（精选选题与给 AI 的完整选题包写入此处）">
+            </label>
+          </div>
+          <label><input type="checkbox" name="auto_sync_materials"> 每次采集任务完成后，自动将新增作品解析与评论同步写入 Notion</label>
+          <label><input type="checkbox" name="auto_sync_topics"> 每次锁定选题时，自动将完整选题交接包同步写入 Notion</label>
+          <div class="formActions">
+            <button type="submit" class="primary">保存 Notion 同步设置</button>
+            <button type="button" id="notionKbCheckBtn" class="secondary" disabled>检测连接并自动补齐字段</button>
+            <button type="button" id="notionKbSyncMatBtn" class="ghost" disabled>立即同步采集数据</button>
+            <button type="button" id="notionKbSyncTopBtn" class="ghost" disabled>立即同步今日选题</button>
+          </div>
+        </form>
+        <p id="notionKbStatus" role="status" aria-live="polite" class="fieldHelp"></p>
+      </section>
       <section id="thirdParty" class="workCard"><div class="ph"><h2 id="connectorTitle">日报导入接口</h2><small>有现成 API 时使用</small></div><p id="connectorPurpose" class="fieldHelp">从已有统计系统读取账号日报，结果显示在账号运营总览。</p>
-        <label>连接用途<select id="connectorKind"><option value="reports">读取账号日报 · GET JSON</option><option value="drafts">发送审核稿件 · POST Webhook</option></select></label>
+        <label>连接用途<select id="connectorKind"><option value="reports">读取账号日报 · GET JSON</option><option value="drafts">发送审核稿件 · POST Webhook</option><option value="feishu">飞书群机器人通知 · 彩色卡片推送</option></select></label>
         <form id="connectorForm"><div class="pair"><label>HTTPS 接口地址<input name="url" required type="url" maxlength="2000" placeholder="https://api.example.com/reports"></label><label>接口凭据名称（选填）<input name="token_alias" maxlength="100" pattern="DM_API_TOKEN_[A-Z0-9_]+" placeholder="DM_API_TOKEN_ANALYTICS"></label></div>
         <div id="connectorMapping"><div class="pair"><label>记录数组路径<input name="records_path" placeholder="如 data.items，顶层数组可留空"></label><label>下一页 URL 字段路径（选填）<input name="next_path" placeholder="如 links.next"></label></div><h3>每条记录的字段映射</h3><div class="pair" id="reportMappingFields"></div></div>
         <p id="webhookHelp" class="fieldHelp" hidden>在审核通过的稿件详情中预览目标地址和 JSON，然后手动发送。接收端可用 Idempotency-Key 识别重试。</p>
+        <p id="feishuHelp" class="fieldHelp" hidden>在飞书群设置中添加「自定义机器人」，粘贴其 HTTPS Webhook 地址并保存。支持推送今日精选选题卡片与跨平台复盘周报（卡片受限时自动降级纯文本）。</p>
         <button class="primary">保存连接</button></form><p id="connectorState" role="status"></p>
-        <div class="formActions" id="reportConnectActions"><button type="button" id="connectorPreview">预览已保存接口</button><button type="button" id="connectorImport" disabled>导入已预览日报</button></div><pre id="connectorResult" class="resultBox" aria-live="polite"></pre>
+        <div class="formActions" id="reportConnectActions"><button type="button" id="connectorPreview">预览已保存接口</button><button type="button" id="connectorImport" disabled>导入已预览日报</button></div>
+        <div class="formActions" id="feishuConnectActions" hidden><button type="button" id="feishuTestBtn" class="secondary">发送测试卡片</button><button type="button" id="feishuTopicsBtn" class="secondary">推送今日精选选题</button><button type="button" id="feishuWeeklyBtn" class="secondary">推送跨平台复盘周报</button></div><pre id="connectorResult" class="resultBox" aria-live="polite"></pre>
       </section>
       <section id="rulesCard" class="workCard">
         <div class="sectionTitle">
@@ -600,15 +628,6 @@
             <span role="button" tabindex="0" class="presetChip" data-fill-target="min_length" data-fill-value="100">100 字（常规段）</span>
             <span role="button" tabindex="0" class="presetChip" data-fill-target="min_length" data-fill-value="300">300 字（深度长文）</span>
           </div>
-          <div class="presetRow">
-            <span class="presetLabel">快捷成稿文体：</span>
-            <span role="button" tabindex="0" class="presetChip" data-fill-target="style" data-fill-value="文章">文章</span>
-            <span role="button" tabindex="0" class="presetChip" data-fill-target="style" data-fill-value="公众号深度长文">公众号深度长文</span>
-            <span role="button" tabindex="0" class="presetChip" data-fill-target="style" data-fill-value="行业洞察周报">行业洞察周报</span>
-            <span role="button" tabindex="0" class="presetChip" data-fill-target="style" data-fill-value="小红书图文笔记">小红书图文笔记</span>
-            <span role="button" tabindex="0" class="presetChip" data-fill-target="style" data-fill-value="播客逐字口播稿">播客逐字口播稿</span>
-            <span role="button" tabindex="0" class="presetChip" data-fill-target="style" data-fill-value="研究简报">研究简报</span>
-          </div>
         </div>
 
         <form id="rules">
@@ -621,7 +640,7 @@
             </label>
           </div>
           <label>按哪些主题合并素材（多个主题用逗号分隔）
-            <input name="topics" maxlength="500" placeholder="例如：周末, 排班, 会员留存, AI 工作流">
+            <input name="topics" maxlength="500" placeholder="例如：新手避坑, 选购对比, 实操步骤, 常见问题">
           </label>
           <div class="pair">
             <label>主要写给谁
@@ -668,7 +687,7 @@
           <form id="scanSettings" class="narrowCard">
             <p class="fieldHelp">适用于这台工作台的所有项目。普通文字 PDF 可直接导入；扫描件需要在工作台电脑安装 Poppler、Tesseract 和对应语言包。</p>
             <label><input name="enabled" type="checkbox"> 导入扫描 PDF 时识别文字</label>
-            <label>识别语言<input name="language" required maxlength="120" pattern="[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*" title="填写语言代码，例如 eng 或 chi_sim+eng" value="eng" aria-describedby="scanLanguageHelp"></label>
+            <label>识别语言<input name="language" required maxlength="120" pattern="[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*" title="填写语言代码，例如 eng 或 chi_sim+eng" value="chi_sim+eng" aria-describedby="scanLanguageHelp"></label>
             <p class="fieldHelp" id="scanLanguageHelp">英文填 eng，简体中文填 chi_sim，中英混排填 chi_sim+eng。</p>
             <button type="submit" class="secondary" disabled>保存识别设置</button>
             <p role="status" id="scanSettingsStatus"></p>
@@ -779,24 +798,26 @@
   <script src="/platform-picker.js?v=20261127-ui6"></script>
   <script src="/ui-icons.js?v=20261127-ux1"></script>
   <script src="/accounts.js?v=20261128-r1"></script>
-  <script src="/integrations.js?v=20261128-r1"></script>
-  <script src="/dashboard.js?v=20261130-signals"></script>
-  <script src="/collection-tasks.js?v=20261130-signals"></script>
+  <script src="/integrations.js?v=20261201-mt1"></script>
+  <script src="/online-source-editor.js?v=20261201"></script>
+  <script src="/dashboard.js?v=20261201-mt1"></script>
+  <script src="/collection-tasks.js?v=20261201-mt3"></script>
   <script src="/processing-settings.js?v=20261128-r1"></script>
   <script src="/online-libraries.js?v=20261128-r1"></script>
-  <script src="/workflow-settings.js?v=20261130-signals"></script>
+  <script src="/notion-kb.js?v=20261201-mt3"></script>
+  <script src="/workflow-settings.js?v=20261201-mt2"></script>
   <script src="/stage-tools.js?v=20261128-r1"></script>
   <script src="/service-credentials.js?v=20261127-ux1"></script>
   <script src="/draft-archive.js?v=20261128-r1"></script>
   <script src="/source-workspace.js?v=20261128-r1"></script>
   <script src="/stage-bots.js?v=1"></script>
-  <script src="/configuration-center.js?v=20261130-bots"></script>
+  <script src="/configuration-center.js?v=20261201-mt3"></script>
   <script src="/date-picker.js?v=20261127-ui6"></script>
   <script src="/select-control.js?v=20261127-ui6"></script>
-  <script src="/reader-signals.js?v=1"></script>
+  <script src="/reader-signals.js?v=20261201-mt3"></script>
   <script src="/peer-report.js?v=1"></script>
-  <script src="/library.js?v=20261130-signals"></script>
-  <script src="/publishing.js?v=20261128-r1"></script>
-  <script src="/workbench-ux.js?v=20261128-r1"></script>
+  <script src="/library.js?v=20261201-up2"></script>
+  <script src="/publishing.js?v=20261201-mt1"></script>
+  <script src="/workbench-ux.js?v=20261201-up2"></script>
 </body>
 </html>
