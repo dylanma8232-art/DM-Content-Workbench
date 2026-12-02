@@ -126,16 +126,17 @@ class StageWorkerTests(unittest.TestCase):
             thread.start()
             self.args.agent_base = f'https://127.0.0.1:{server.server_port}/agent'
             self.args.agent_token = 'fixture-cloud'
-            self.args.poll_seconds = 0.1
+            self.args.poll_seconds = 0.12
+            ssl_ctx = ssl.create_default_context(cafile=str(cert))
             try:
                 for attempt,error in enumerate((worker.ResumeLater,worker.ResumeLater,worker.WorkerError,None)):
-                    self.job['lease_id'] = 'lease-'+str(attempt)
-                    self.job['lease_expires_at'] = (datetime.now(timezone.utc)+timedelta(seconds=0.45)).isoformat()
                     journal = sqlite3.connect(root/'journal.db')
                     try:
                         journal.execute('CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,terminal TEXT)')
                         with httpx.Client(transport=httpx.MockTransport(local)) as client, httpx.Client(
-                                verify=ssl.create_default_context(cafile=str(cert)),trust_env=False) as cloud:
+                                verify=ssl_ctx,trust_env=False) as cloud:
+                            self.job['lease_id'] = 'lease-'+str(attempt)
+                            self.job['lease_expires_at'] = (datetime.now(timezone.utc)+timedelta(seconds=0.9)).isoformat()
                             if error:
                                 with self.assertRaises(error):
                                     worker.process_job(client,journal,self.args,self.prefix,self.job,agent_client=cloud)

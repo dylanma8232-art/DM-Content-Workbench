@@ -45,6 +45,9 @@
   --crit: #b33228;
   --crit-bg: #fdf0ee;
   --crit-line: #e8b7b0;
+  --bad: var(--crit);
+  --bad-bg: var(--crit-bg);
+  --bad-line: var(--crit-line);
 
   /* 5-Stage Pipeline Spectrum */
   --s1: #c8521b;
@@ -1071,10 +1074,10 @@ dialog#dmCommandPalette {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   width: 100%;
   min-height: 42px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
@@ -1094,10 +1097,29 @@ dialog#dmCommandPalette {
   gap: 10px;
   font-size: 13.5px;
   font-weight: 600;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .cmdItemHint {
   font-size: 12px;
   color: var(--t3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+@media (max-width: 520px) {
+  .cmdItem {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+  .cmdItemTitle,
+  .cmdItemHint {
+    white-space: normal;
+    text-align: left;
+  }
 }
 .cmdEmpty {
   padding: 24px 16px;
@@ -1180,6 +1202,9 @@ html[data-dm-theme="dark"] {
   --crit: #f26d63;
   --crit-bg: #301a18;
   --crit-line: #5e2d29;
+  --bad: var(--crit);
+  --bad-bg: var(--crit-bg);
+  --bad-line: var(--crit-line);
   --shadow: 0 2px 6px rgb(0 0 0 / 28%), 0 10px 26px rgb(0 0 0 / 24%);
   --shadow-hover: 0 6px 16px rgb(0 0 0 / 38%), 0 16px 34px rgb(0 0 0 / 32%);
 }
@@ -1948,8 +1973,8 @@ html[data-dm-theme="dark"] .dm-select__list {
   background: color-mix(in srgb, var(--warn-bg) 45%, var(--card));
 }
 .preflightItem.error {
-  border-color: var(--bad-line);
-  background: color-mix(in srgb, var(--bad-bg) 45%, var(--card));
+  border-color: var(--crit-line);
+  background: color-mix(in srgb, var(--crit-bg) 55%, var(--card));
 }
 .preflightItem p {
   margin: 0;
@@ -1982,9 +2007,9 @@ html[data-dm-theme="dark"] .dm-select__list {
   border: 1px solid var(--warn-line);
 }
 .preflightBadge.error {
-  background: var(--bad-bg);
-  color: var(--bad);
-  border: 1px solid var(--bad-line);
+  background: var(--crit-bg);
+  color: var(--crit);
+  border: 1px solid var(--crit-line);
 }
 .preflightAsset {
   margin: 0;
@@ -2109,4 +2134,248 @@ html[data-dm-theme="dark"] .dm-select__list {
 }
 .weeklyEpisodeRow p {
   margin: 0;
+}
+
+/* ==========================================================================
+   12. Full-Surface Layout & Theme Refinements (Settings, Collection, Dialogs, Mobile)
+   ========================================================================== */
+
+/* Unclassed buttons keep theme surface in both Light & Dark modes */
+:where(button, a.download) {
+  background: var(--card);
+  border-color: var(--line-strong);
+  color: var(--t1);
+}
+:where(button, a.download):hover:not(:disabled) {
+  background: var(--subtle);
+}
+
+/* Settings Header & Unified Left-Rail Tabs (fixes #backFromSettings title overlap & dual highlight) */
+#settings > .pageHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 20px;
+}
+#settings #backFromSettings {
+  position: static;
+  margin: 0;
+  white-space: nowrap;
+}
+#settings .settingsTabs {
+  gap: 4px;
+}
+#settings .settingsTabs > :is(a, button) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--t2);
+  font-size: 13.5px;
+  font-weight: 560;
+  text-decoration: none;
+  box-shadow: none;
+}
+#settings .settingsTabs > :is(a, button):hover:not(:disabled) {
+  background: var(--subtle);
+  border-color: transparent;
+  color: var(--t1);
+}
+#settings .settingsTabs > :is(a, button):is([aria-current="page"], [aria-selected="true"], .active) {
+  background: var(--accent-bg);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  font-weight: 680;
+}
+
+/* Stage Rules Sub-Navigation & Scoped Sticky Save Dock (#rules) */
+#workflowSettingsNav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 20px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+}
+#workflowSettingsNav button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--t2);
+  font-size: 13px;
+  font-weight: 580;
+}
+#workflowSettingsNav button:hover {
+  background: var(--card);
+  color: var(--t1);
+}
+#workflowSettingsNav button[aria-pressed="true"] {
+  background: var(--card);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+  font-weight: 680;
+  box-shadow: 0 1px 4px rgb(31 24 16 / 8%);
+}
+#rules .formActions {
+  position: static;
+  padding: 0;
+  margin-top: 16px;
+  border-top: 0;
+  background: transparent;
+}
+#rules > .formActions {
+  position: static;
+  margin-top: 24px;
+  padding: 18px 0 4px;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Collection Sub-Toolbar, Balanced 3-Column Task Form & 4-Card Import Grid */
+.collectionSubActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+#collectionTaskForm > :is(.laneStrategyPanel, .platformField, .choiceField, .taskOptions, button[type="submit"]) {
+  grid-column: 1 / -1;
+}
+#collectionTaskForm > button[type="submit"] {
+  justify-self: start;
+  min-width: 164px;
+}
+@media (min-width: 901px) {
+  #collectionTaskForm {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: 18px 20px;
+  }
+  #collectionTaskForm > label {
+    align-self: stretch;
+  }
+  #collectionTaskForm .taskOptions[open] {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px 20px;
+    align-items: start;
+  }
+  #collectionTaskForm .taskOptions summary {
+    grid-column: 1 / -1;
+  }
+}
+@media (min-width: 1240px) {
+  #setup .mediaModeGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (min-width: 601px) and (max-width: 1239px) {
+  #setup .mediaModeGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Blind Selection Dialog Polish */
+dialog.blindDialog {
+  width: min(680px, calc(100vw - 24px));
+  background: var(--card);
+  color: var(--t1);
+}
+.blindDialogHead {
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.blindDialogHead h2 {
+  margin: 0;
+}
+.blindOptions {
+  border: 0;
+  padding: 0;
+  margin: 14px 0 0;
+  display: grid;
+  gap: 12px;
+}
+.blindTopicCard {
+  padding: 14px 16px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  display: grid;
+  gap: 8px;
+}
+.blindTopicCard h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--t1);
+}
+.blindTopicCard p {
+  margin: 0;
+  color: var(--t2);
+}
+.blindTopicCard .formActions {
+  margin-top: 6px;
+}
+.blindSkipBar {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  justify-content: flex-end;
+}
+.blindResultNote {
+  margin: 8px 0 0;
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* Neutral Library Basket Bar When 0 Items Selected */
+#library .lib-collection[data-has-items="false"] {
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+/* Mobile & Compact Header Nav Polish (eliminates sticky bleed-through & 1-char wraps) */
+.readerDaily .sectionTitle .formActions button {
+  white-space: nowrap;
+}
+@media (max-width: 1179px) {
+  .topBar:not(.navExpanded) .segNav {
+    gap: 6px;
+    padding-right: 8px;
+  }
+  .topBar:not(.navExpanded) .segNav .mobileNavToggle {
+    z-index: 4;
+    background: var(--bg-elevated);
+    border: 1px solid var(--line-strong);
+    box-shadow: 8px 0 12px -2px var(--card);
+  }
+  #settings .settingsTabs > :is(a, button) {
+    width: auto;
+  }
+}
+@media (max-width: 480px) {
+  .readerDaily .sectionTitle .formActions > button {
+    flex: 1 1 calc(50% - 6px);
+    padding-inline: 10px;
+    font-size: 13px;
+  }
 }

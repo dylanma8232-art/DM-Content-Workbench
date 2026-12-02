@@ -62,9 +62,12 @@
   }
 
   function localJump(id) {
-    const target = byId(id);
+    let target = byId(id);
     if (!target) return;
-    if (window.matchMedia('(max-width: 700px)').matches) window.configurationCenter?.open(id);
+    if (target.hidden || window.matchMedia('(max-width: 700px)').matches) {
+      window.configurationCenter?.open(id);
+      target = byId(id);
+    }
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     target.scrollIntoView({block: 'start', behavior: reduced ? 'auto' : 'smooth'});
     target.querySelector('input, select, textarea')?.focus({preventScroll: true});

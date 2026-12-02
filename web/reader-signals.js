@@ -63,45 +63,69 @@
   }
 
   async function blind(project) {
-    const dialog = element('dialog');
+    const dialog = element('dialog', '', 'blindDialog');
     dialog.setAttribute('aria-label', '选题盲选');
-    const close = element('button', '退出');
-    close.onclick = () => dialog.close();
+    const makeHead = titleText => {
+      const head = element('div', '', 'ph blindDialogHead');
+      const close = element('button', '退出', 'ghost');
+      close.type = 'button';
+      close.onclick = () => dialog.close();
+      head.append(element('h2', titleText), close);
+      return head;
+    };
     dialog.onclose = () => dialog.remove();
-    dialog.append(close, element('p', '正在准备本轮候选…'));
+    dialog.append(makeHead('选题盲选'), element('p', '正在准备本轮候选…', 'fieldHelp'));
     document.body.append(dialog);
     dialog.showModal();
     try {
       const trial = await api(endpoint(project) + '/blind', 'POST', {});
       if (!dialog.open) return;
-      dialog.replaceChildren(close, element('h2', '盲选已开始计时'), element('p', '按随机顺序展示。选择一个你愿意写的题，或选择今天都不写。'));
-      const options = element('fieldset');
-      const choose = (label, choice) => {
-        const button = element('button', label);
+      dialog.replaceChildren(
+        makeHead('盲选已开始计时'),
+        element('p', '按随机顺序展示。选择一个你愿意写的题，或选择今天都不写。', 'fieldHelp')
+      );
+      const options = element('fieldset', '', 'blindOptions');
+      const choose = (label, choice, cls = 'primary') => {
+        const button = element('button', label, cls);
+        button.type = 'button';
         button.onclick = handle(async () => {
           options.disabled = true;
           try {
             const result = await api(endpoint(project) + '/blind/' + trial.id, 'POST', {choice});
-            dialog.replaceChildren(close, element('p', (result.rank ? '所选题原排第 ' + result.rank : '本轮未选题') + '，用时 ' + result.seconds + ' 秒。'));
+            dialog.replaceChildren(
+              makeHead('盲选结果'),
+              element('p', (result.rank ? '所选题原排第 ' + result.rank : '本轮未选题') + '，用时 ' + result.seconds + ' 秒。', 'blindResultNote')
+            );
           } finally { options.disabled = false; }
         });
         return button;
       };
       for (const topic of trial.cards) {
-        const evidence = element('ul');
+        const card = element('article', '', 'blindTopicCard');
+        const evidence = element('ul', '', 'evidenceList');
         evidence.append(...topic.evidence.map(quoteRow));
-        options.append(element('h3', topic.problem), element('p', topic.hook), element('p', topic.payoff), evidence);
-        for (const gap of topic.gaps) options.append(element('small', gap));
-        options.append(choose('选这条', topic.problem));
+        card.append(element('h3', topic.problem), element('p', topic.hook), element('p', topic.payoff), evidence);
+        for (const gap of topic.gaps) card.append(element('small', gap, 'fieldHelp'));
+        const actions = element('div', '', 'formActions');
+        actions.append(choose('选这条', topic.problem, 'primary'));
+        card.append(actions);
+        options.append(card);
       }
-      options.append(choose('今天都不写', null));
+      const skipBar = element('div', '', 'formActions blindSkipBar');
+      skipBar.append(choose('今天都不写', null, 'ghost'));
+      options.append(skipBar);
       dialog.append(options);
-    } catch (error) { dialog.replaceChildren(close, element('p', error.message)); }
+    } catch (error) {
+      dialog.replaceChildren(makeHead('选题盲选'), element('p', error.message, 'fieldHelp'));
+    }
   }
 
-  const blindEntry = element('button', '直接盲选并计时', 'ghost');
+  const blindEntry = element('button', '直接盲选并计时', 'secondary blindEntryBtn');
+  blindEntry.type = 'button';
   blindEntry.onclick = () => blind(projectId);
-  byId('readerSignalEntry').after(blindEntry);
+  const blindToolbar = element('div', '', 'collectionSubActions');
+  blindToolbar.append(blindEntry);
+  byId('readerSignalEntry').after(blindToolbar);
 
   function daily(project) {
     const panel = element('section', '', 'workCard readerDaily');

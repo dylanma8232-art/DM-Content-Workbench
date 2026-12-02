@@ -2,7 +2,16 @@
 (() => {
   const settings=byId('settings'), nav=settings.querySelector('.sectionJumps');
   const workspace=element('div','','settingsWorkspace');
-  settings.prepend(byId('backFromSettings'));
+  const backBtn=byId('backFromSettings');
+  const pageHead=settings.querySelector(':scope > .pageHead');
+  if (backBtn && pageHead) {
+    let headActions = pageHead.querySelector(':scope > .headActions');
+    if (!headActions) {
+      headActions = element('div', '', 'headActions');
+      pageHead.append(headActions);
+    }
+    headActions.prepend(backBtn);
+  }
   const body=element('div','','settingsGroup');
   const panels=['storageAdvanced','notionKbPanel','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
   nav.classList.add('settingsTabs');nav.setAttribute('aria-label','配置分类');
@@ -73,7 +82,7 @@
     for (const id of stages) byId(id).hidden = panel.id === 'rulesCard' && !!selectedStage && id !== selectedStage;
     const stageNav = byId('workflowSettingsNav');
     if (stageNav) {
-      stageNav.hidden = specificStage && !narrowRules.matches;
+      stageNav.hidden = false;
       for (const button of stageNav.querySelectorAll('button')) {
         if (selectedStage) button.setAttribute('aria-pressed', String(button.getAttribute('aria-controls') === selectedStage));
         else button.removeAttribute('aria-pressed');
@@ -84,7 +93,7 @@
     if(credentials)credentials.hidden=panel.id==='connectionSettings'&&target!=='serviceCredentials';
     for(const id of ['processingConnection','envMatrix','scanSettingsPanel','advancedConnectionCheck'])byId(id).hidden=panel.id==='connectionSettings'&&target==='serviceCredentials';
     for(const link of nav.querySelectorAll('a')) {
-      const category = target === 'newProject' || target === 'restorePage' ? 'projectCard' : stages.includes(target) ? 'rulesCard' : target;
+      const category = target === 'newProject' || target === 'restorePage' ? 'projectCard' : target === 'storageAdvanced' ? 'storageSettings' : stages.includes(target) ? 'rulesCard' : target;
       const active=link.hash==='#'+category;
       if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
     }
@@ -95,7 +104,12 @@
   for(const link of nav.querySelectorAll('a[href^="#"]'))link.onclick=handle(async event=>{
     const target=link.getAttribute('href').slice(1);
     if(['onlineLibraries','collectionTasks','sourcesCard'].includes(target)){await openConfigSection(target);return;}
-    open(target);(byId(target)||byId('thirdParty')).scrollIntoView({block:'start'});
+    open(target);
+    const dest = byId(target) || byId('thirdParty');
+    if (dest) {
+      const rect = dest.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight * 0.65) dest.scrollIntoView({block:'start'});
+    }
   });
   narrowRules.addEventListener('change', () => { if (current === 'rulesCard' || stages.includes(current)) open(current); });
   byId('rules').addEventListener('invalid', event => {

@@ -513,7 +513,7 @@ button, a, input, textarea, select {
   padding: 6px 14px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-ctrl);
-  background: #ffffff;
+  background: var(--card);
   color: var(--t1);
   font-size: 13.5px;
   font-weight: 600;
