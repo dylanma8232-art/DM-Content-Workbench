@@ -438,10 +438,10 @@
       </div>
 
       <section class="workCard" aria-labelledby="linkImportTitle">
-        <h2 id="linkImportTitle">单条链接入库</h2>
-        <label>公开网页或 X 帖子 / 长文链接<input id="singleLinkUrl" type="url" maxlength="4000" placeholder="https://…"></label>
-        <p class="cardHint">支持公开网页、X 推文与 X Article 长文（自动提取完整章节正文、代码块、媒体与可见赞转评浏览数据）。预览确认后入库。</p>
-        <button type="button" id="singleLinkPreview">预览链接</button>
+        <h2 id="linkImportTitle">单条链接深度入库</h2>
+        <label>公开网页、X 帖子 / 连载长推（Thread）/ Article 或 Instagram 图文轮播链接<input id="singleLinkUrl" type="url" maxlength="4000" placeholder="https://x.com/.../status/... 或 https://www.instagram.com/p/..."></label>
+        <p class="cardHint">免登录自动提取整串 X 作者连载长推（Thread）、引用推文、可见评论回复与 Article 代码块，或解析 Instagram 多图轮播，并自动调用本机 OCR 提取配图文字。预览确认后入库。</p>
+        <button type="button" id="singleLinkPreview" class="secondary">预览并深度解析链接</button>
         <div id="singleLinkResult" aria-live="polite"></div>
       </section>
 
@@ -522,6 +522,7 @@
           <a href="#onlineLibraries">Notion / 飞书资料库导入</a>
           <a href="#notionKbPanel">Notion 数据库同步</a>
           <a href="#storageSettings">本机数据保存</a>
+          <a href="#autoUpdateCard">自动更新与版本检查</a>
           <a href="#reportConnector">日报导入接口</a><a href="#draftConnector">稿件发送接口</a><a href="#feishuConnector">飞书机器人通知</a>
           <a href="#rulesCard">清洗、分析、选题与成稿</a>
           <a href="#stageBots">流程助手 · AI 与 Bot</a>
@@ -543,6 +544,23 @@
           <button type="submit" class="secondary">创建接入密钥</button>
         </form>
         <div id="stageBotToken" role="status" style="overflow-wrap:anywhere"></div><div id="stageBotBoard"></div>
+      </section>
+      <section class="workCard" id="autoUpdateCard">
+        <div class="ph"><h2>自动更新与版本检查</h2><small>仅更新程序代码 · 不影响本地数据</small></div>
+        <p class="fieldHelp">你的项目、素材、配图、稿件与密钥都独立存放在 <code>.dm-data</code> 与 <code>.dm.env</code> 中，拉取最新代码绝不会覆盖任何业务数据。处于离线网络时会自动跳过检查，不卡启动；有任务正在运行时会自动延后重启。</p>
+        <p id="autoUpdateVersion" class="fieldHelp" role="status">正在读取本地仓库版本…</p>
+        <label>更新策略
+          <select id="autoUpdateMode">
+            <option value="auto">每次启动检查更新 + 每天空闲时自动更新重启（推荐）</option>
+            <option value="notify">仅自动检查并在左下角提醒，由我手点更新</option>
+            <option value="off">关闭自动检查（仅手动点下方按钮检查）</option>
+          </select>
+        </label>
+        <div class="formActions">
+          <button type="button" id="autoUpdateCheckBtn" class="secondary">立即检查仓库更新</button>
+          <button type="button" id="autoUpdateApplyBtn" class="primary" hidden>立即拉取更新并平滑重启</button>
+        </div>
+        <p id="autoUpdateStatus" class="fieldHelp" role="status" aria-live="polite"></p>
       </section>
       <section class="workCard" id="storageAdvanced">
       <form id="storageSettings" class="narrowCard">
@@ -814,7 +832,7 @@
   <script src="/accounts.js?v=20261128-r1"></script>
   <script src="/integrations.js?v=20261201-mt1"></script>
   <script src="/online-source-editor.js?v=20261201"></script>
-  <script src="/dashboard.js?v=20261201-mt1"></script>
+  <script src="/dashboard.js?v=20261202-u1"></script>
   <script src="/collection-tasks.js?v=20261201-mt3"></script>
   <script src="/processing-settings.js?v=20261128-r1"></script>
   <script src="/online-libraries.js?v=20261128-r1"></script>
@@ -825,13 +843,14 @@
   <script src="/draft-archive.js?v=20261128-r1"></script>
   <script src="/source-workspace.js?v=20261128-r1"></script>
   <script src="/stage-bots.js?v=1"></script>
-  <script src="/configuration-center.js?v=20261202-p1"></script>
+  <script src="/configuration-center.js?v=20261202-u1"></script>
+  <script src="/updater.js?v=20261202-u1"></script>
   <script src="/date-picker.js?v=20261127-ui6"></script>
   <script src="/select-control.js?v=20261127-ui6"></script>
   <script src="/reader-signals.js?v=20261202-p1"></script>
   <script src="/peer-report.js?v=1"></script>
   <script src="/library.js?v=20261201-up2"></script>
   <script src="/publishing.js?v=20261201-mt1"></script>
-  <script src="/workbench-ux.js?v=20261201-mt4"></script>
+  <script src="/workbench-ux.js?v=20261202-u1"></script>
 </body>
 </html>

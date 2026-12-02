@@ -16,6 +16,8 @@
 !workflow_engine.py
 !integrations.py
 !connections.py
+!social_single_link.py
+!updater.py
 !extraction.py
 !analysis.py
 !backup.py

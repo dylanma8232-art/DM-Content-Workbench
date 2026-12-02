@@ -48,6 +48,7 @@ import draft_archive
 import reader_signals
 import peer_report
 import stage_bots
+import updater
 from references import mount_references
 
 ROOT = Path(__file__).resolve().parent
@@ -68,6 +69,7 @@ async def lifespan(application):
                 logging.getLogger(__name__).warning('日报调度失败 (%s)', type(exc).__name__)
 
     report_worker = threading.Thread(target=schedule_reports, daemon=True)
+    update_worker = updater.start_daily_scheduler(stop, ROOT, data_directory, database)
     worker.start()
     report_worker.start()
     try:
@@ -76,6 +78,7 @@ async def lifespan(application):
         stop.set()
         worker.join(timeout=1)
         report_worker.join()
+        update_worker.join(timeout=1)
 
 
 app = FastAPI(title="DM-内容工作台", lifespan=lifespan)
@@ -1176,6 +1179,7 @@ mount_collection(app, database, insert_run, project_settings)
 collection_tasks.mount(app, database, insert_run, project_settings, clean, persist)
 mount_references(app, database, project_settings, topic_rows)
 publishing.mount_publishing(app, database, project_settings)
+updater.mount(app, ROOT, data_directory, database)
 
 
 @app.get('/api/publishing/extension.zip')

@@ -11,6 +11,8 @@ import feedparser
 import httpx
 from fastapi import HTTPException
 
+import social_single_link
+
 
 class TextReader(HTMLParser):
     def __init__(self):
@@ -207,52 +209,124 @@ def single_link(url):
         raise HTTPException(422, '链接格式无效') from exc
     if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
         raise HTTPException(422, '请输入公开 HTTPS 网页或帖子链接')
-    if parsed.hostname not in {'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'}:
+    host = parsed.hostname.lower()
+    if host in {'instagram.com', 'www.instagram.com'}:
+        shortcode = social_single_link.parse_instagram_url(url)
+        if not shortcode or port not in (None, 443):
+            raise HTTPException(422, '请粘贴单条公开 Instagram 帖子或轮播链接（含 /p/ 或 /reel/）')
+        return social_single_link.fetch_instagram_post(shortcode, fetcher=fetch_source)
+    x_hosts = {
+        'x.com', 'www.x.com', 'mobile.x.com', 'm.x.com',
+        'twitter.com', 'www.twitter.com', 'mobile.twitter.com', 'm.twitter.com',
+        'fxtwitter.com', 'www.fxtwitter.com', 'vxtwitter.com', 'www.vxtwitter.com',
+    }
+    if host not in x_hosts:
         row = webpage(url.strip())[0]
         return {'title': row['title'], 'body': row['body'], 'url': row['link']}
-    match = re.fullmatch(r'/([A-Za-z0-9_]{1,15}|i/web)/status/([0-9]{1,20})/?', parsed.path)
-    if not match or port not in (None, 443):
+    x_target = social_single_link.parse_x_status_url(url)
+    if not x_target or port not in (None, 443):
         raise HTTPException(422, '请粘贴单条 X 帖子的链接')
-    handle, post_id = match.groups()
-    route = '' if handle in {'i', 'i/web'} else '/' + handle
-    content, _ = fetch_source(f'https://api.fxtwitter.com{route}/status/{post_id}',
-                              {'Accept':'application/json', 'User-Agent':'DM-Content-Workbench/2.0'},
-                              fixed_proxy_host='api.fxtwitter.com')
+    handle, post_id = x_target
+    route = '' if not handle else '/' + handle
+
+    thread_item = None
     try:
-        post = json.loads(content)['tweet']
-        if not isinstance(post, dict) or str(post.get('id')) != post_id:
-            raise ValueError()
-        body = post.get('text') or ''
-        author = post['author']['screen_name']
-        if not isinstance(body, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,15}', author):
-            raise ValueError()
-        media = [{'type': item.get('type'), 'url': item['url']} for item in (post.get('media') or {}).get('all', [])
-                 if isinstance(item, dict) and isinstance(item.get('url'), str) and item['url'].startswith('https://')]
-        art_title, art_body, art_media = _x_article_body(post.get('article'))
-        if art_body.strip():
-            lead = body.strip()
-            if lead and not re.fullmatch(r'https://(?:x\.com|twitter\.com)/i/article/\d+/?', lead):
-                body = lead + '\n\n' + art_body
-            else:
-                body = art_body
-            existing_urls = {m['url'] for m in media}
-            media.extend(m for m in art_media if m['url'] not in existing_urls)
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise HTTPException(422, '未能取得这条公开帖子的完整记录') from exc
-    if not body.strip():
-        raise HTTPException(422, '这条帖子没有可导入的文字正文')
-    title = art_title[:120] if art_title else (body.splitlines()[0].lstrip('# ').strip()[:100] or author)
-    result = {'title': title, 'body': body, 'author': '@' + author,
-              'url': f'https://x.com/{author}/status/{post_id}', 'media': media}
-    metrics = {}
-    for src_key, dst_key in (('likes', 'likes'), ('bookmarks', 'collects'), ('replies', 'comments'),
-                             ('retweets', 'shares'), ('views', 'views')):
-        val = post.get(src_key)
-        if type(val) is int and val >= 0:
-            metrics[dst_key] = val
-    if metrics:
-        result['metrics'] = metrics
-    return result
+        thread_item = social_single_link.fetch_x_thread(handle, post_id, fetcher=fetch_source)
+    except Exception:
+        thread_item = None
+
+    fx_error = None
+    fx_item = None
+    try:
+        content, _ = fetch_source(
+            f'https://api.fxtwitter.com{route}/status/{post_id}',
+            {'Accept': 'application/json', 'User-Agent': 'DM-Content-Workbench/2.0'},
+            fixed_proxy_host='api.fxtwitter.com',
+        )
+        try:
+            post = json.loads(content)['tweet']
+            if not isinstance(post, dict) or str(post.get('id')) != post_id:
+                raise ValueError()
+            body = post.get('text') or ''
+            author = post['author']['screen_name']
+            if not isinstance(body, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,15}', author):
+                raise ValueError()
+            media = [
+                {'type': item.get('type'), 'url': item['url']}
+                for item in (post.get('media') or {}).get('all', [])
+                if isinstance(item, dict) and isinstance(item.get('url'), str) and item['url'].startswith('https://')
+            ]
+            art_title, art_body, art_media = _x_article_body(post.get('article'))
+            if art_body.strip():
+                lead = body.strip()
+                if lead and not re.fullmatch(r'https://(?:x\.com|twitter\.com)/i/article/\d+/?', lead):
+                    body = lead + '\n\n' + art_body
+                else:
+                    body = art_body
+                existing_urls = {m['url'] for m in media}
+                media.extend(m for m in art_media if m['url'] not in existing_urls)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(422, '未能取得这条公开帖子的完整记录') from exc
+        if not body.strip() and not thread_item:
+            raise HTTPException(422, '这条帖子没有可导入的文字正文')
+        if body.strip():
+            title = art_title[:120] if art_title else (body.splitlines()[0].lstrip('# ').strip()[:100] or author)
+            fx_item = {
+                'title': title,
+                'body': body,
+                'author': '@' + author,
+                'url': f'https://x.com/{author}/status/{post_id}',
+                'media': media,
+            }
+            metrics = {}
+            for src_key, dst_key in (
+                ('likes', 'likes'), ('bookmarks', 'collects'), ('replies', 'comments'),
+                ('retweets', 'shares'), ('views', 'views'),
+            ):
+                val = post.get(src_key)
+                if type(val) is int and val >= 0:
+                    metrics[dst_key] = val
+            if metrics:
+                fx_item['metrics'] = metrics
+    except HTTPException as exc:
+        fx_error = exc
+
+    if thread_item and fx_item:
+        tmeta = thread_item.get('thread_meta') or {}
+        richer_thread = (
+            tmeta.get('post_count', 1) > 1
+            or tmeta.get('quoted_count', 0) > 0
+            or tmeta.get('reply_count', 0) > 0
+            or tmeta.get('ocr_count', 0) > 0
+            or len(thread_item['body']) > len(fx_item['body']) + 20
+        )
+        merged_media = list(fx_item.get('media') or [])
+        seen_urls = {m['url'] for m in merged_media}
+        for m in thread_item.get('media') or []:
+            if m['url'] not in seen_urls:
+                seen_urls.add(m['url'])
+                merged_media.append(m)
+        merged_metrics = {**(thread_item.get('metrics') or {}), **(fx_item.get('metrics') or {})}
+        out = {
+            'title': thread_item['title'] if richer_thread else fx_item['title'],
+            'body': thread_item['body'] if richer_thread else fx_item['body'],
+            'author': fx_item['author'] or thread_item['author'],
+            'url': fx_item['url'],
+            'media': merged_media,
+            'thread_meta': tmeta,
+        }
+        if merged_metrics:
+            out['metrics'] = merged_metrics
+        if thread_item.get('image_texts'):
+            out['image_texts'] = thread_item['image_texts']
+        if thread_item.get('reader_comments'):
+            out['reader_comments'] = thread_item['reader_comments']
+        return out
+    if thread_item:
+        return thread_item
+    if fx_item:
+        return fx_item
+    raise fx_error or HTTPException(422, '未能取得这条公开帖子的完整记录')
 
 
 def api_value(data, path):

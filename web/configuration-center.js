@@ -13,7 +13,7 @@
     headActions.prepend(backBtn);
   }
   const body=element('div','','settingsGroup');
-  const panels=['storageAdvanced','notionKbPanel','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
+  const panels=['storageAdvanced','autoUpdateCard','notionKbPanel','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
   nav.classList.add('settingsTabs');nav.setAttribute('aria-label','配置分类');
   settings.append(workspace);workspace.append(nav,body);
   for(const panel of panels){panel.classList.add('configSection');body.append(panel);}
@@ -65,6 +65,7 @@
     if(!panel)return false;
     current=target;
     if (target==='projectRuleSummary') ruleSummary();
+    if (target==='autoUpdateCard') window.workbenchUpdater?.load();
     if (target==='notionKbPanel') window.notionKbSettings?.load();
     if (target==='stageBots') window.stageBotSettings?.open(projectId);
     else window.stageBotSettings?.close();
@@ -97,7 +98,7 @@
       const active=link.hash==='#'+category;
       if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
     }
-    const global=['storageAdvanced','connectionSettings'].includes(panel.id);
+    const global=['storageAdvanced','autoUpdateCard','connectionSettings'].includes(panel.id);
     scopes.textContent=global ? '这里的设置对这台电脑上的所有项目生效。' : panel.id==='rulesCard' ? '正在设置「'+currentProject().name+'」。只想改这一次？导入时展开「本批清洗与分析参数」。' : '当前项目：'+currentProject().name;
     return true;
   }

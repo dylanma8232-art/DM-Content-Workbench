@@ -1014,19 +1014,50 @@ byId('singleLinkPreview').onclick = handleImport(async current => {
   if (!url || !linkField.reportValidity()) throw Error('请填写公开链接');
   const item = await api('/api/import-link-preview', 'POST', {url});
   if (!current() || url !== linkField.value.trim()) return;
-  linkResult.append(element('h3', item.title), element('p', [item.author, item.url].filter(Boolean).join(' · ')), element('p', item.body));
-  for (const media of item.media || []) linkResult.append(element('p', media.type + ' · ' + media.url));
-  const save = element('button', '确认导入这条素材');
+  linkResult.append(element('h3', item.title), element('p', [item.author, item.url].filter(Boolean).join(' · '), 'fieldHelp'));
+  const tmeta = item.thread_meta;
+  if (tmeta) {
+    const badges = element('div', '', 'topicMetaPills');
+    if (tmeta.platform === 'x') {
+      badges.append(element('span', tmeta.post_count > 1 ? `完整长推连载 ${tmeta.post_count} 条` : 'X 单帖解析', 'topicTag pillar'));
+      if (tmeta.quoted_count) badges.append(element('span', `引用推文 ${tmeta.quoted_count} 条`, 'topicTag format'));
+      if (tmeta.reply_count) badges.append(element('span', `公开回复 ${tmeta.reply_count} 条`, 'topicTag metrics'));
+    } else if (tmeta.platform === 'instagram') {
+      badges.append(element('span', `Instagram 轮播/图文 ${tmeta.slide_count || 0} 张`, 'topicTag pillar'));
+    }
+    if (tmeta.ocr_count) badges.append(element('span', `配图 OCR 识字 ${tmeta.ocr_count} 张`, 'signalMediaTag'));
+    linkResult.append(badges);
+  }
+  const bodyPre = element('pre', item.body, 'aiHandoffPre');
+  linkResult.append(bodyPre);
+  for (const media of item.media || []) linkResult.append(element('p', media.type + ' · ' + media.url, 'fieldHelp'));
+  const save = element('button', '确认导入这条素材', 'primary');
   save.type = 'button';
   save.onclick = handleImport(async stillCurrent => {
     const version = navigationVersion;
+    const ownerProject = projectId;
     const run = await request('', 'POST', {...importValues(), name:item.title.slice(0,100), filename:item.title.slice(0,255),
       format:'json', content:JSON.stringify([item]), body_field:'body', title_field:'title', extracted_from:null});
+    if (Array.isArray(item.reader_comments) && item.reader_comments.length && ownerProject) {
+      for (const c of item.reader_comments.slice(0, 10)) {
+        if (c?.quote) {
+          api(`/api/projects/${ownerProject}/signals`, 'POST', {
+            lane: 'peer',
+            quote: String(c.quote).slice(0, 1000),
+            reader: String(c.reader || '').slice(0, 100),
+            source_url: item.url || '',
+            source_label: item.title.slice(0, 120),
+          }).catch(() => {});
+        }
+      }
+    }
     if (!stillCurrent() || !current() || version !== navigationVersion) return;
     save.remove();
     await show(run);
   });
-  linkResult.append(save);
+  const actions = element('div', '', 'formActions');
+  actions.append(save);
+  linkResult.append(actions);
 });
 
 byId('sample').onclick = () => {

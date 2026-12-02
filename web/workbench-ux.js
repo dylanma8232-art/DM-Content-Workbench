@@ -84,6 +84,7 @@
     { id: 'cmd-drafts', label: '打开成稿库', hint: '编辑、对比版本与审核成稿', icon: 'draft', run: () => byId('draftsNav')?.click() },
     { id: 'cmd-publish', label: '打开发布台', hint: '整理附件与目标账号，准备多平台发布', icon: 'publish', run: () => byId('publishingNav')?.click() },
     { id: 'cmd-settings', label: '配置管理', hint: '模型、ASR/OCR、工作流规则与本机存储', icon: 'settings', run: () => byId('projectSettings')?.click() },
+    { id: 'cmd-updater', label: '自动更新与版本检查', hint: '查看本地版本、设置每日自动检查或一键拉取仓库更新', icon: 'settings', run: () => typeof openConfigSection === 'function' ? openConfigSection('autoUpdateCard') : byId('projectSettings')?.click() },
     { id: 'cmd-new-project', label: '新建独立工作项目', hint: '按栏目或专题隔离素材、稿件与日报', icon: 'plus', run: () => byId('quickNewProject')?.click() },
     { id: 'cmd-report', label: '填写账号日报', hint: '账号总览 · 录入粉丝、阅读与互动数据', icon: 'edit', run: handle(async () => {
       const targetProject = projectId;
