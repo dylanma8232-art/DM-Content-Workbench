@@ -17,7 +17,7 @@ README.md README_EN.md CHANGELOG.md PRODUCT.md DESIGN.md documents/工作台全�
 tests/collection_media_browser.py tests/collection_extension_browser.py tests/publishing_browser.py tests/long_lists_browser.py
 documents/2026-11-28-工作台需求实施进度.xlsx
 workflow_engine.py service_credentials.py draft_archive.py account_reporting.py account_routes.py source_routes.py workbench_library.py notion_delivery.py notion_kb.py
-app.py analysis.py backup.py collection.py connections.py social_single_link.py updater.py extraction.py integrations.py references.py publishing.py collection_tasks.py collection_reader.py collection_browser.py collection_depth.py content_media.py content_understanding.py content_pipeline.py content_image_store.py tools/image-ocr.py
+app.py analysis.py backup.py collection.py connections.py social_single_link.py updater.py extraction.py integrations.py references.py publishing.py collection_tasks.py collector_guard.py collection_reader.py collection_browser.py collection_depth.py content_media.py content_understanding.py content_pipeline.py content_image_store.py tools/image-ocr.py
 web/source-workspace.js web/online-source-editor.js web/flow-navigation.css web/form-layout.css web/ui-icons.js web/component-polish.css web/date-picker.js web/date-picker.css web/select-control.js web/select-control.css
 web/brand/chestnut.webp web/brand/chestnut-avatar.webp web/chestnut-theme.css web/configuration-center.js web/updater.js web/workflow-settings.js web/stage-tools.js web/service-credentials.js web/draft-archive.js
 web/index.html web/online-libraries.js web/notion-kb.js web/platform-picker.js web/processing-settings.js web/operator-settings.css web/accounts.js web/dashboard.js web/integrations.js web/library.js web/publishing.js web/publishing.css web/collection-tasks.js web/collection-tasks.css
@@ -30,7 +30,7 @@ web/style.css web/overview.css web/account-overview.css web/workspace.css web/li
 web/icons/instagram.svg web/icons/tiktok.svg web/icons/x.svg web/icons/wechat.svg web/icons/xhs.svg web/icons/douyin.svg web/icons/bilibili.svg web/icons/youtube.svg
 tests/date-picker-browser.py tests/test_workflow_engine.py tests/test_workflow_settings.py tests/test_service_credentials.py tests/test_draft_archive.py
 tests/test_account_daily.py tests/test_workbench.py tests/test_extensions.py tests/test_collection.py tests/test_library.py
-tests/test_references.py tests/test_integrations.py tests/test_publishing.py tests/test_notion_kb.py tests/test_social_and_updater.py tests/test_collection_tasks.py tests/test_collection_reader.py tests/test_collection_depth.py tests/test_content_media.py tests/test_content_understanding.py tests/test_content_pipeline.py tests/test_local_ai.py tests/test_local_asr.py tests/test_processing_settings.py tests/test_online_libraries.py tests/test_onboarding_collection.py tests/browser_acceptance.py
+tests/test_references.py tests/test_integrations.py tests/test_publishing.py tests/test_notion_kb.py tests/test_social_and_updater.py tests/test_collection_tasks.py tests/test_collector_guard.py tests/test_collection_reader.py tests/test_collection_depth.py tests/test_content_media.py tests/test_content_understanding.py tests/test_content_pipeline.py tests/test_local_ai.py tests/test_local_asr.py tests/test_processing_settings.py tests/test_online_libraries.py tests/test_onboarding_collection.py tests/browser_acceptance.py
 '''.split()
 
 

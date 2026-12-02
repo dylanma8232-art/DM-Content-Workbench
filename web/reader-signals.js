@@ -123,9 +123,19 @@
   const blindEntry = element('button', '直接盲选并计时', 'secondary blindEntryBtn');
   blindEntry.type = 'button';
   blindEntry.onclick = () => blind(projectId);
-  const blindToolbar = element('div', '', 'collectionSubActions');
-  blindToolbar.append(blindEntry);
-  byId('readerSignalEntry').after(blindToolbar);
+  const headerActions = document.querySelector('#collectionHeader .headActions');
+  if (headerActions) {
+    headerActions.prepend(blindEntry);
+  } else {
+    const blindToolbar = element('div', '', 'collectionSubActions');
+    blindToolbar.append(blindEntry);
+    byId('readerSignalEntry').after(blindToolbar);
+  }
+  const signalDrawer = byId('readerSignalEntry');
+  const tasksCard = byId('collectionTasks');
+  if (signalDrawer && tasksCard) {
+    tasksCard.after(signalDrawer);
+  }
 
   function daily(project) {
     const panel = element('section', '', 'workCard readerDaily');

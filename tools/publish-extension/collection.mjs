@@ -57,12 +57,33 @@ export function matchesTask(task, value) {
 
 export function endpoint(job) { return `${projectBase(job)}/collection-tasks/${id(job.source)}`; }
 
+export function matchProtectedViewer(viewer, protectedAccounts = []) {
+  const raw = String(viewer || '').trim();
+  if (!raw || !Array.isArray(protectedAccounts) || !protectedAccounts.length) return null;
+  const norm = s => String(s || '').trim().replace(/^@+/, '').replace(/\s+/g, ' ').toLowerCase();
+  const tokens = new Set([norm(raw)]);
+  for (const part of raw.split(/[\r\n|·/()（）[\]]+/)) {
+    const clean = norm(part);
+    if (clean) tokens.add(clean);
+    for (const m of part.matchAll(/@([A-Za-z0-9._-]{1,40})/g)) tokens.add(m[1].toLowerCase());
+  }
+  for (const acc of protectedAccounts) {
+    const target = norm(acc);
+    if (target && tokens.has(target)) return acc;
+  }
+  return null;
+}
+
 export async function collectionTask(job) {
-  const {id:source, platform, mode, query, limit, comment_limit=20, url, attempt_token, collector_label} = await (await get(endpoint(job))).json();
+  const {id:source, platform, mode, query, limit, comment_limit=20, url, attempt_token, collector_label, protected_accounts} = await (await get(endpoint(job))).json();
   if (!Number.isSafeInteger(comment_limit) || comment_limit < 0 || comment_limit > 20) throw Error('每件作品的评论上限须为 0–20');
   const task = {id:source, platform, mode, query, limit, comment_limit, url, attempt_token};
   if (collector_label != null && typeof collector_label !== 'string') throw Error('工作台返回的采集账号无效。');
   if (collector_label?.trim()) task.collector_label = collector_label.trim();
+  if (Array.isArray(protected_accounts)) {
+    const guards = protected_accounts.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim());
+    if (guards.length) task.protected_accounts = guards;
+  }
   if (source !== job.source || typeof query !== 'string' || !query.trim() || !Number.isSafeInteger(limit) || limit < 1 || !matchesTask(task,url) || (attempt_token !== undefined && (typeof attempt_token !== 'string' || !attempt_token))) throw Error('工作台返回的采集任务或平台地址无效。');
   const {name, param, u} = parseRoute(task,url);
   if ([...u.searchParams.keys()].some(key => key !== param) || limit > 50) throw Error('任务地址含未知参数或条数超限。');
@@ -82,11 +103,18 @@ async function postResultsFromPage(origin, url, payload) {
   return {ok:response.ok, status:response.status, receipt:response.ok ? await response.json() : null};
 }
 
-export async function upload(job,items,confirmed = false) {
+export async function upload(job,items,confirmed = false,detectedViewer = '') {
+  const matchedMain = matchProtectedViewer(detectedViewer, job.task.protected_accounts);
+  if (matchedMain) {
+    throw Error(`已拦截：检测到当前登录账号「${matchedMain}」是你的受保护发布主号！请切换到「采集专用隔离浏览器」登录采集小号后再采集。`);
+  }
   const payload = {items,attempt_token:job.task.attempt_token};
-  if (job.task.collector_label) {
-    if (confirmed !== true) throw Error('请先核对并确认当前平台登录账号。');
+  if (job.task.collector_label || job.task.protected_accounts?.length) {
+    if (confirmed !== true) throw Error('请先核对并确认当前平台登录账号并非发布主号。');
     payload.collector_confirmed = true;
+  }
+  if (typeof detectedViewer === 'string' && detectedViewer.trim()) {
+    payload.detected_viewer = detectedViewer.trim().slice(0, 256);
   }
   const response = await inWorkbench(job, postResultsFromPage, [`${endpoint(job)}/results`, payload]);
   if (!response.ok) throw Error(`工作台返回 HTTP ${response.status}，请查看采集任务状态。`);

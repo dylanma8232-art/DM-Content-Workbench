@@ -930,40 +930,72 @@ button.ghost:hover:not(:disabled) {
   color: #ffffff;
 }
 
-/* Context Flow Strip (subtle live pipeline breadcrumb injected by workbench-ux.js) */
+/* Context Flow Strip (live 5-step pipeline breadcrumb + Next-Step CTA injected by workbench-ux.js) */
 .dmFlowStrip {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 10px 16px;
   flex-wrap: wrap;
-  margin: 0 0 18px;
-  padding: 8px 14px;
-  border-radius: 12px;
+  margin: 0 0 20px;
+  padding: 9px 14px;
+  border-radius: 13px;
   border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--card) 86%, var(--bg));
+  background: color-mix(in srgb, var(--card) 92%, var(--bg));
+  box-shadow: 0 1px 3px rgb(31 24 16 / 3.5%);
   font-size: 12.5px;
   color: var(--t3);
 }
 .dmFlowStrip[hidden] {
-  display: none;
+  display: none !important;
+}
+.dmFlowStrip .flowTrack {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
 }
 .dmFlowStrip .flowStep {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
-  padding: 3px 10px;
-  border-radius: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 9px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--t2);
   font-size: 12.5px;
   font-weight: 560;
   cursor: pointer;
+  box-shadow: none;
 }
 .dmFlowStrip .flowStep:hover {
   background: var(--subtle);
   color: var(--t1);
+}
+.dmFlowStrip .flowStepNum {
+  display: inline-grid;
+  place-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--t3);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.dmFlowStrip .flowStepCount {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--t2);
+  font-size: 11px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
 }
 .dmFlowStrip .flowStep[aria-current="step"] {
   background: var(--accent-bg);
@@ -971,28 +1003,43 @@ button.ghost:hover:not(:disabled) {
   color: var(--accent-ink);
   font-weight: 680;
 }
+.dmFlowStrip .flowStep[aria-current="step"] .flowStepNum {
+  background: var(--accent-solid);
+  color: #ffffff;
+}
+.dmFlowStrip .flowStep[aria-current="step"] .flowStepCount {
+  background: color-mix(in srgb, var(--accent) 16%, var(--card));
+  color: var(--accent-ink);
+}
 .dmFlowStrip .flowSep {
-  width: 14px;
+  width: 12px;
   height: 2px;
   border-radius: 2px;
   background: linear-gradient(90deg, var(--line-strong), var(--flow-cyan));
   opacity: 0.55;
   flex: none;
 }
-.dmFlowStrip .flowTag {
+.dmFlowStrip .flowNextBtn {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  color: var(--t3);
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  font-weight: 660;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
 }
-.dmFlowStrip .flowDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--flow-cyan);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--flow-cyan) 18%, transparent);
+.dmFlowStrip .flowNextBtn:hover {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #ffffff;
 }
 
 /* ==========================================================================
@@ -1380,8 +1427,14 @@ html[data-dm-theme="dark"] .folio span {
   border-radius: 10px;
 }
 
-/* UX-10: Custom Select & Date Picker Popover Smooth Entry */
-.dm-select__list:not([hidden]),
+/* UX-10: Custom Select & Date Picker Popover Smooth Entry (opacity-only on listbox so getBoundingClientRect() stays exact) */
+@keyframes dmPopoverFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.dm-select__list:not([hidden]) {
+  animation: dmPopoverFade 110ms ease-out;
+}
 .dm-date-picker:not([hidden]) {
   animation: toastSlideIn 150ms var(--ease-out-expo);
 }

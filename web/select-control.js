@@ -19,8 +19,7 @@
     return svg;
   };
   const supported = select => !select.multiple && select.size <= 1 &&
-    !select.closest('[data-native-select], .dmCalendar, .dmDatePopover') &&
-    !select.matches(':disabled') && !select.querySelector('optgroup, option:disabled');
+    !select.closest('[data-native-select], .dmCalendar, .dmDatePopover');
   const restoreAttribute = (element, name, value) => {
     if (value === null) element.removeAttribute(name);
     else element.setAttribute(name, value);
@@ -90,10 +89,14 @@
     refresh() {
       const select = this.select;
       if (this.wrapper.hidden !== select.hidden) this.wrapper.hidden = select.hidden;
-      const text = select.selectedOptions[0]?.label || '请选择';
+      const isDisabled = select.matches(':disabled');
+      this.button.disabled = isDisabled;
+      this.wrapper.classList.toggle('is-disabled', isDisabled);
+      if (isDisabled && this.list) this.close();
+      const text = select.selectedOptions[0]?.label || select.options[0]?.label || '请选择';
       if (this.text.textContent !== text) this.text.textContent = text;
       this.button.title = text;
-      this.button.tabIndex = this.saved.tabindex === null ? 0 : Number(this.saved.tabindex);
+      this.button.tabIndex = isDisabled ? -1 : (this.saved.tabindex === null ? 0 : Number(this.saved.tabindex));
       const labelledby = select.getAttribute('aria-labelledby');
       if (labelledby) {
         this.button.setAttribute('aria-labelledby', labelledby);
@@ -114,33 +117,62 @@
 
     renderOptions() {
       this.list.replaceChildren();
+      let currentGroup = null;
+      let groupContainer = this.list;
       this.items = Array.from(this.select.options, (option, index) => {
+        const parentGroup = option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement : null;
+        if (parentGroup !== currentGroup) {
+          currentGroup = parentGroup;
+          if (parentGroup) {
+            const groupEl = document.createElement('div');
+            groupEl.className = 'dm-select__group';
+            groupEl.setAttribute('role', 'group');
+            const heading = document.createElement('div');
+            heading.className = 'dm-select__group-label';
+            heading.textContent = parentGroup.label || '';
+            groupEl.append(heading);
+            this.list.append(groupEl);
+            groupContainer = groupEl;
+          } else {
+            groupContainer = this.list;
+          }
+        }
+        const optDisabled = option.disabled || Boolean(parentGroup?.disabled);
         const item = document.createElement('div');
         item.id = `${this.listId}-${index}`;
         item.className = 'dm-select__option';
+        if (optDisabled) item.classList.add('is-disabled');
         item.setAttribute('role', 'option');
         item.setAttribute('aria-selected', String(option.selected));
+        if (optDisabled) item.setAttribute('aria-disabled', 'true');
         item.hidden = option.hidden;
         const label = document.createElement('span');
         label.textContent = option.label;
         item.append(label, icon('m4.5 10 3.5 3.5 7.5-7.5', 'dm-select__check'));
-        item.addEventListener('pointermove', () => this.activate(index, false));
-        item.addEventListener('mousedown', event => event.preventDefault());
-        item.addEventListener('click', () => this.commit(index));
-        this.list.append(item);
+        if (!optDisabled) {
+          item.addEventListener('pointermove', () => this.activate(index, false));
+          item.addEventListener('mousedown', event => event.preventDefault());
+          item.addEventListener('click', () => this.commit(index));
+        } else {
+          item.addEventListener('mousedown', event => event.preventDefault());
+        }
+        groupContainer.append(item);
         return item;
       });
       this.active = undefined;
       const initial = this.select.selectedIndex;
-      this.activate(this.items[initial] && !this.items[initial].hidden ? initial : this.visibleIndices()[0]);
+      const canActivateInitial = this.items[initial] && !this.items[initial].hidden && !this.items[initial].classList.contains('is-disabled');
+      this.activate(canActivateInitial ? initial : this.visibleIndices()[0]);
     }
 
     visibleIndices() {
-      return this.items.map((item, index) => item.hidden ? -1 : index).filter(index => index >= 0);
+      return this.items
+        .map((item, index) => (item.hidden || item.classList.contains('is-disabled')) ? -1 : index)
+        .filter(index => index >= 0);
     }
 
     activate(index, scroll = true) {
-      if (index === undefined || !this.items[index] || this.items[index].hidden) {
+      if (index === undefined || !this.items[index] || this.items[index].hidden || this.items[index].classList.contains('is-disabled')) {
         this.button.removeAttribute('aria-activedescendant');
         return;
       }
@@ -151,7 +183,7 @@
     }
 
     open() {
-      if (!supported(this.select) || this.select.hidden) return;
+      if (!supported(this.select) || this.select.hidden || this.select.matches(':disabled')) return;
       current?.close();
       this.refresh();
       current = this;
@@ -206,7 +238,7 @@
     }
 
     commit(index) {
-      if (index === undefined || !this.items[index] || this.items[index].hidden) return;
+      if (index === undefined || !this.items[index] || this.items[index].hidden || this.items[index].classList.contains('is-disabled')) return;
       const changed = this.select.selectedIndex !== index;
       this.select.selectedIndex = index;
       this.close(true);

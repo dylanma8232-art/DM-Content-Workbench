@@ -1,8 +1,10 @@
 (() => {
-  const panel = element('details', '', 'workCard');
+  const panel = element('details', '', 'workCard operatorDetails');
   panel.id = 'peerReport';
   panel.append(element('summary', '竞品账号对比'));
-  byId('channels').prepend(panel);
+  const anchor = byId('readerSignalEntry') || byId('collectionTasks');
+  if (anchor) anchor.after(panel);
+  else byId('channels').append(panel);
   const form = element('form');
   const choices = element('fieldset');
   const start = element('input');

@@ -19,6 +19,7 @@
     selected=id;
     if (route?.panel === 'channels') recordRoute('channels', {section:id});
     for(const key of panels){const panel=byId(key);panel.hidden=key!==id;if(panel.tagName==='DETAILS')panel.open=key===id;}
+    for(const auxId of ['readerSignalEntry','peerReport']){const aux=byId(auxId);if(aux)aux.hidden=id!=='collectionTasks';}
     for(const button of tabs.querySelectorAll('[role=tab]')){
       const active=button.dataset.config===id;
       button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;

@@ -3,17 +3,18 @@
 (() => {
   const byId = id => document.getElementById(id);
 
-  // 1. Contextual Content-Flow Strip (采集 -> 素材 -> 选题 -> 成稿 -> 发布)
+  // 1. Contextual Content-Flow Strip (① 采集 -> ② 素材 -> ③ 选题 -> ④ 成稿 -> ⑤ 发布 + 下一步动线引导)
   const flowSteps = [
-    { navId: 'channelNav', label: '采集素材', hint: '渠道采集 / 本地导入' },
-    { navId: 'materialsNav', label: '素材库', hint: '清洗与原始依据' },
-    { navId: 'topicsNav', label: '选题库', hint: '策划与选题筛选' },
-    { navId: 'draftsNav', label: '成稿库', hint: '编辑与人工审核' },
-    { navId: 'publishingNav', label: '发布台', hint: '多平台发布准备' },
+    { step: '1', navId: 'channelNav', label: '采集素材', countId: '', hint: '渠道采集 / 本地导入', nextNav: 'materialsNav', nextLabel: '下一步：去素材库筛选 →' },
+    { step: '2', navId: 'materialsNav', label: '素材库', countId: 'navMaterialsCount', hint: '清洗与原始依据', nextNav: 'topicsNav', nextLabel: '下一步：去选题库定题 →' },
+    { step: '3', navId: 'topicsNav', label: '选题库', countId: 'navTopicsCount', hint: '策划与选题筛选', nextNav: 'draftsNav', nextLabel: '下一步：去成稿库审稿 →' },
+    { step: '4', navId: 'draftsNav', label: '成稿库', countId: 'navDraftsCount', hint: '编辑与人工审核', nextNav: 'publishingNav', nextLabel: '下一步：去发布台分发 →' },
+    { step: '5', navId: 'publishingNav', label: '发布台', countId: '', hint: '多平台发布准备', nextNav: 'home', nextLabel: '回账号总览看数据 →' },
   ];
 
   const main = document.querySelector('main.stageMain');
   let flowStrip = null;
+  let flowNextBtn = null;
 
   function mountFlowStrip() {
     if (!main || byId('dmFlowStrip')) return;
@@ -23,22 +24,46 @@
     flowStrip.setAttribute('aria-label', '内容生产链路快捷切换');
     flowStrip.hidden = true;
 
+    const track = document.createElement('div');
+    track.className = 'flowTrack';
+
     flowSteps.forEach((step, idx) => {
       if (idx > 0) {
         const sep = document.createElement('span');
         sep.className = 'flowSep';
         sep.setAttribute('aria-hidden', 'true');
-        flowStrip.append(sep);
+        track.append(sep);
       }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'flowStep';
       btn.dataset.targetNav = step.navId;
+      if (step.countId) btn.dataset.countSource = step.countId;
       btn.title = step.hint;
-      btn.textContent = step.label;
+
+      const num = document.createElement('span');
+      num.className = 'flowStepNum';
+      num.textContent = step.step;
+
+      const text = document.createElement('span');
+      text.className = 'flowStepText';
+      text.textContent = step.label;
+
+      const count = document.createElement('small');
+      count.className = 'flowStepCount';
+      count.hidden = true;
+
+      btn.append(num, text, count);
       btn.addEventListener('click', () => byId(step.navId)?.click());
-      flowStrip.append(btn);
+      track.append(btn);
     });
+
+    flowNextBtn = document.createElement('button');
+    flowNextBtn.type = 'button';
+    flowNextBtn.className = 'flowNextBtn';
+    flowNextBtn.hidden = true;
+
+    flowStrip.append(track, flowNextBtn);
 
     const notice = byId('notice');
     if (notice && notice.parentNode === main) {
@@ -52,20 +77,48 @@
     if (!flowStrip) return;
     const activeNav = document.querySelector('#workspaceNavigation button[aria-current="page"]');
     const activeId = activeNav?.id || '';
-    const isPipelineView = flowSteps.some(s => s.navId === activeId) || activeId === 'workNav';
+    const isPipelineView = flowSteps.some(s => s.navId === activeId) || activeId === 'workNav' || activeId === 'home';
     const setupVisible = Boolean(byId('setup') && !byId('setup').hidden);
     const detailVisible = Boolean(byId('detail') && !byId('detail').hidden);
+    const welcomeVisible = Boolean(byId('welcome') && !byId('welcome').hidden);
 
-    const nextHidden = !(isPipelineView || setupVisible || detailVisible);
+    const nextHidden = welcomeVisible || !(isPipelineView || setupVisible || detailVisible);
     if (flowStrip.hidden !== nextHidden) {
       flowStrip.hidden = nextHidden;
     }
+
+    let currentStepObj = null;
     for (const btn of flowStrip.querySelectorAll('.flowStep')) {
       const target = btn.dataset.targetNav;
       const isCurrent = target === activeId || (setupVisible && target === 'channelNav');
       const prev = btn.getAttribute('aria-current') === 'step';
       if (isCurrent && !prev) btn.setAttribute('aria-current', 'step');
       else if (!isCurrent && prev) btn.removeAttribute('aria-current');
+      if (isCurrent) currentStepObj = flowSteps.find(s => s.navId === target) || null;
+
+      if (btn.dataset.countSource) {
+        const src = byId(btn.dataset.countSource);
+        const val = (src?.textContent || '').trim();
+        const badge = btn.querySelector('.flowStepCount');
+        if (badge) {
+          badge.textContent = val;
+          badge.hidden = !val;
+        }
+      }
+    }
+
+    if (flowNextBtn) {
+      if (currentStepObj) {
+        flowNextBtn.hidden = false;
+        flowNextBtn.textContent = currentStepObj.nextLabel;
+        flowNextBtn.onclick = () => byId(currentStepObj.nextNav)?.click();
+      } else if (activeId === 'home' || activeId === 'workNav') {
+        flowNextBtn.hidden = false;
+        flowNextBtn.textContent = '开始第 1 步：去采集素材 →';
+        flowNextBtn.onclick = () => byId('channelNav')?.click();
+      } else {
+        flowNextBtn.hidden = true;
+      }
     }
   }
 
@@ -328,7 +381,7 @@
 
   const nav = byId('workspaceNavigation');
   if (nav) {
-    new MutationObserver(() => syncFlowStrip()).observe(nav, { attributes: true, subtree: true, attributeFilter: ['aria-current'] });
+    new MutationObserver(() => syncFlowStrip()).observe(nav, { childList: true, characterData: true, attributes: true, subtree: true, attributeFilter: ['aria-current'] });
   }
   if (main) {
     const watchedIds = new Set(['setup', 'detail', 'workflow', 'channels', 'library', 'publishing', 'overview', 'settings', 'welcome']);

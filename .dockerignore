@@ -25,6 +25,7 @@
 !references.py
 !publishing.py
 !collection_tasks.py
+!collector_guard.py
 !collection_reader.py
 !collection_browser.py
 !collection_depth.py

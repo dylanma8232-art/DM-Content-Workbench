@@ -1,4 +1,4 @@
-import {matchesTask, upload} from './collection.mjs';
+import {matchesTask, matchProtectedViewer, upload} from './collection.mjs';
 import {collectPage} from './collect-page.mjs';
 import {collectDetail} from './collect-detail.mjs';
 
@@ -27,9 +27,70 @@ export function loginWall() {
   )) || /(?:请先登录|登录后(?:即可|才能|可)(?:查看|继续)|(?:log|sign) in to (?:continue|view|see)|请完成安全验证)/i.test(document.body?.innerText?.trim().slice(0,180) || '');
 }
 
+export function detectViewerAccount(platform) {
+  const parts = new Set();
+  const add = val => {
+    const clean = String(val || '').trim();
+    if (clean && clean.length <= 120) parts.add(clean);
+  };
+  try {
+    if (platform === 'x') {
+      const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+      if (switcher?.innerText) switcher.innerText.split('\n').forEach(add);
+      const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"][href]');
+      if (profile) {
+        const seg = new URL(profile.href, location.origin).pathname.split('/').filter(Boolean)[0];
+        if (seg && !/^(home|explore|notifications|messages|i|settings|search)$/i.test(seg)) add('@' + seg);
+      }
+    } else if (platform === 'xiaohongshu') {
+      for (const a of document.querySelectorAll('.side-bar a[href*="/user/profile/"], .user-side-bar-component a[href*="/user/profile/"], header a[href*="/user/profile/"]')) {
+        add(a.innerText);
+        const m = a.href.match(/\/user\/profile\/([0-9a-fA-F]{24})/);
+        if (m) add(m[1]);
+      }
+    } else if (platform === 'bilibili') {
+      for (const a of document.querySelectorAll('a.header-entry-avatar[href*="space.bilibili.com/"], .bili-header a[href*="space.bilibili.com/"]')) {
+        add(a.innerText);
+        const m = a.href.match(/space\.bilibili\.com\/(\d+)/);
+        if (m) add(m[1]);
+      }
+      const nick = document.querySelector('.bili-header .nickname-item, .header-avatar-wrap .nickname');
+      if (nick?.innerText) add(nick.innerText);
+    } else if (platform === 'douyin') {
+      for (const a of document.querySelectorAll('header a[href*="/user/"], [data-e2e="douyin-navigation"] a[href*="/user/"]')) {
+        add(a.innerText);
+        const m = a.href.match(/\/user\/([A-Za-z0-9_-]{6,128})/);
+        if (m && m[1] !== 'self') add(m[1]);
+      }
+    } else if (platform === 'instagram') {
+      const reserved = new Set(['explore', 'reels', 'direct', 'accounts', 'p', 'reel', 'stories', 'search']);
+      for (const a of document.querySelectorAll('nav a[href^="/"]')) {
+        const seg = new URL(a.href, location.origin).pathname.split('/').filter(Boolean)[0];
+        if (seg && !reserved.has(seg.toLowerCase()) && /^[A-Za-z0-9._]{1,30}$/.test(seg)) add(seg);
+      }
+    } else if (platform === 'tiktok') {
+      for (const a of document.querySelectorAll('header a[href^="/@"], [data-e2e="profile-icon"] a[href^="/@"]')) {
+        const m = new URL(a.href, location.origin).pathname.match(/^\/@([A-Za-z0-9._]{1,24})/);
+        if (m) add(m[1]);
+      }
+    }
+  } catch { /* ignore DOM access issues */ }
+  return [...parts].slice(0, 6).join(' | ');
+}
+
 export async function collectTab(tabId,job,progress,confirmed = false) {
-  if (job.task.collector_label && confirmed !== true) throw Error('请先核对并确认当前平台登录账号。');
+  const needsConfirm = Boolean(job.task.collector_label || job.task.protected_accounts?.length);
+  if (needsConfirm && confirmed !== true) throw Error('请先核对并确认当前平台登录账号并非发布主号。');
   const {platform,mode,query,limit,url} = job.task;
+  let detectedViewer = '';
+  if (job.task.protected_accounts?.length) {
+    const [viewerFrame] = await chrome.scripting.executeScript({target:{tabId}, func:detectViewerAccount, args:[platform]});
+    detectedViewer = typeof viewerFrame?.result === 'string' ? viewerFrame.result : '';
+    const matchedMain = matchProtectedViewer(detectedViewer, job.task.protected_accounts);
+    if (matchedMain) {
+      throw Error(`已拦截：检测到当前页面登录账号「${matchedMain}」是你的受保护发布主号！请切换到「采集专用隔离浏览器」登录采集小号后再采集。`);
+    }
+  }
   const scope = {platform,mode,query,limit,url,comment_limit:job.task.comment_limit ?? 20};
   const items = new Map();
   const visited = new Set();
@@ -128,7 +189,7 @@ export async function collectTab(tabId,job,progress,confirmed = false) {
   await readTab();
   await checkWall(finalTarget);
   await readTab();
-  const receipt = await upload(job,records,confirmed);
+  const receipt = await upload(job,records,confirmed,detectedViewer);
   return items.size ? (receipt?.message || `已提交 ${items.size} 条作品。`) : '未读取到有可见文字的作品（0 条）。请检查登录状态、页面是否加载及搜索结果。';
 }
 
@@ -139,15 +200,45 @@ export function showCollection(tab,job) {
   el('scope').textContent = `${platform} · ${mode === 'account' ? '账号' : '关键词搜索'} ${query} · 最多 ${limit} 件作品 · 每件最多 ${job.task.comment_limit ?? 20} 条评论`;
   el('collection').hidden = false;
   const status = text => { el('status').textContent = text; };
+  const guardBanner = el('guard-warning');
+  if (guardBanner) guardBanner.hidden = true;
   const confirmation = el('confirmed');
   confirmation.checked = false;
-  if (job.task.collector_label) {
+  const protectedList = job.task.protected_accounts || [];
+  const needsConfirmation = Boolean(job.task.collector_label || protectedList.length);
+  if (needsConfirmation) {
     el('collector').hidden = false;
-    el('collector-label').textContent = '我已核对当前平台登录账号为 ' + job.task.collector_label;
+    if (job.task.collector_label && protectedList.length) {
+      el('collector-label').textContent = `我已核对当前为采集号「${job.task.collector_label}」，绝非发布主号（${protectedList.join('、')}）`;
+    } else if (protectedList.length) {
+      el('collector-label').textContent = `我已核对当前浏览器并非发布主号（${protectedList.join('、')}），确认用采集小号继续`;
+    } else {
+      el('collector-label').textContent = '我已核对当前平台登录账号为 ' + job.task.collector_label;
+    }
   }
-  const resetConfirmation = () => { el('collect').disabled = !!job.task.collector_label && !confirmation.checked; };
+  let blockedByGuard = false;
+  const resetConfirmation = () => { el('collect').disabled = blockedByGuard || (needsConfirmation && !confirmation.checked); };
   confirmation.onchange = resetConfirmation;
   resetConfirmation();
+  if (protectedList.length && chrome.scripting?.executeScript) {
+    chrome.scripting.executeScript({target:{tabId:tab.id}, func:detectViewerAccount, args:[platform]})
+      .then(([frame]) => {
+        const viewer = typeof frame?.result === 'string' ? frame.result : '';
+        const matched = matchProtectedViewer(viewer, protectedList);
+        if (matched) {
+          blockedByGuard = true;
+          el('collect').disabled = true;
+          el('collector').hidden = true;
+          if (guardBanner) {
+            guardBanner.hidden = false;
+            guardBanner.textContent = `已拦截：检测到当前登录账号「${matched}」是你的发布主号！请回工作台点击「启动采集专用隔离浏览器」，在独立沙盒中登录采集小号。`;
+          } else {
+            status(`已拦截：当前登录账号「${matched}」是受保护的发布主号，禁止用于采集！`);
+          }
+        }
+      })
+      .catch(() => { /* host permission may be requested on click */ });
+  }
   el('return-task').onclick = async () => {
     try {
       if (Date.now() >= job.expires) throw Error('任务已过期，请从工作台重新打开。');

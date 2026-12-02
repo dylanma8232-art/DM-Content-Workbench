@@ -56,6 +56,10 @@ class TaskForm(BaseModel):
     minutes: int = Field(default=0, ge=0, le=43200)
 
 
+class BatchTaskForm(BaseModel):
+    tasks: list[TaskForm] = Field(min_length=1, max_length=24)
+
+
 class TaskSettings(BaseModel, extra='forbid'):
     comment_limit: int = Field(default=20, strict=True, ge=0, le=20)
     signal_lane: SignalLane | None = None
@@ -150,6 +154,7 @@ class Item(BaseModel):
 
 class Results(BaseModel):
     collector_confirmed: bool = Field(default=False, strict=True)
+    detected_viewer: str = Field(default='', max_length=256)
     attempt_token: str = Field(min_length=1, max_length=128)
     items: list[Item] = Field(max_length=50)
 
@@ -250,7 +255,9 @@ def comment_feedback(record, platform):
 
 def initialize(conn):
     from peer_report import initialize_reviews
+    import collector_guard
     initialize_reviews(conn)
+    collector_guard.initialize(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS collection_material_retries (
         run_id INTEGER, material_id INTEGER, token TEXT, expires REAL,
         PRIMARY KEY(run_id, material_id))''')
@@ -342,12 +349,16 @@ def public(row):
     return value
 
 
-def mount(app, database, insert_run, project_settings, clean=None, persist=None):
+def mount(app, database, insert_run, project_settings, clean=None, persist=None, data_dir_fn=None, root_dir=None):
     route = '/api/projects/{project}/collection-tasks'
+    import collector_guard
     import content_image_store
     content_image_store.mount(app, database, project_settings)
     from processing_settings import mount_cleaning_preview
     mount_cleaning_preview(app, database, project_settings)
+
+    def _data_dir():
+        return data_dir_fn() if callable(data_dir_fn) else data_dir_fn
 
     def process_content(task, rows, **options):
         import content_pipeline
@@ -467,7 +478,9 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             rows = conn.execute(sql, params)
             counts = dict(conn.execute('SELECT signal_lane,count(*) FROM collection_tasks WHERE project_id=? GROUP BY signal_lane', (project,)))
             return {**paging, 'lane_counts': counts, 'tasks': [public(row) for row in rows],
-                    'platforms': [{'id': key, 'name': name} for key, name in NAMES.items()]}
+                    'platforms': [{'id': key, 'name': name} for key, name in NAMES.items()],
+                    'protected_accounts': collector_guard.list_protected_accounts(conn, project),
+                    'collector_browser': collector_guard.collector_browser_status(_data_dir(), root_dir)}
 
     @app.post(route, status_code=201)
     def create(project: Identifier, form: TaskForm):
@@ -476,10 +489,123 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
             source = insert_task(conn, project, form)
             return public(lookup(conn, project, source))
 
+    @app.post(route + '/batch', status_code=201)
+    def create_batch(project: Identifier, form: BatchTaskForm):
+        lane_titles = {
+            'peer': '同赛道对标账号',
+            'trend': '站内热议话题',
+            'own': '本号读者提问',
+            'ai_material': '领域实用素材',
+        }
+        prepared = []
+        for item in form.tasks:
+            try:
+                norm_query, url = target(item)
+            except HTTPException as exc:
+                lane_name = lane_titles.get(item.signal_lane or default_signal_lane(item.mode), '采集任务')
+                raise HTTPException(exc.status_code, f'「{lane_name}」中的「{item.query}」：{exc.detail}') from exc
+            prepared.append((item, norm_query, url, item.signal_lane or default_signal_lane(item.mode)))
+
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            project_settings(conn, project)
+            existing = {
+                (r['platform'], r['mode'], r['query'].lower(), r['signal_lane'])
+                for r in conn.execute(
+                    'SELECT platform, mode, query, signal_lane FROM collection_tasks WHERE project_id=?',
+                    (project,),
+                )
+            }
+            created_ids = []
+            skipped = 0
+            now = time.time()
+            for item, norm_query, url, lane in prepared:
+                dedup_key = (item.platform, item.mode, norm_query.lower(), lane)
+                if dedup_key in existing:
+                    skipped += 1
+                    continue
+                existing.add(dedup_key)
+                tid = conn.execute(
+                    '''INSERT INTO collection_tasks(project_id,platform,mode,query,url,"limit",comment_limit,minutes,due,collector_label,signal_lane)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                    (
+                        project,
+                        item.platform,
+                        item.mode,
+                        norm_query,
+                        url,
+                        item.limit,
+                        item.comment_limit,
+                        item.minutes,
+                        now + item.minutes * 60,
+                        item.collector_label or '',
+                        lane,
+                    ),
+                ).lastrowid
+                created_ids.append(tid)
+            created_rows = [public(lookup(conn, project, tid)) for tid in created_ids]
+            return {'created': created_rows, 'skipped_existing': skipped}
+
+    @app.get('/api/projects/{project}/collection-guard')
+    def get_collection_guard(project: Identifier):
+        with database() as conn:
+            project_settings(conn, project)
+            return {
+                'protected_accounts': collector_guard.list_protected_accounts(conn, project),
+                'collector_browser': collector_guard.collector_browser_status(_data_dir(), root_dir),
+            }
+
+    @app.post('/api/projects/{project}/collection-guard/accounts', status_code=201)
+    def add_guard_account(project: Identifier, form: collector_guard.GuardAccountForm):
+        account = form.account.strip()
+        if not account:
+            raise HTTPException(422, '请输入要保护的发布主号名称或标识')
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            project_settings(conn, project)
+            collector_guard.initialize(conn)
+            conn.execute(
+                'INSERT OR IGNORE INTO collection_protected_accounts(project_id, platform, account) VALUES(?,?,?)',
+                (project, form.platform, account),
+            )
+            return {'protected_accounts': collector_guard.list_protected_accounts(conn, project)}
+
+    @app.delete('/api/projects/{project}/collection-guard/accounts')
+    def delete_guard_account(
+        project: Identifier,
+        platform: Literal['instagram', 'tiktok', 'douyin', 'xiaohongshu', 'bilibili', 'x'] = Query(...),
+        account: str = Query(..., min_length=1, max_length=120),
+    ):
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            project_settings(conn, project)
+            collector_guard.initialize(conn)
+            conn.execute(
+                'DELETE FROM collection_protected_accounts WHERE project_id=? AND platform=? AND account=?',
+                (project, platform, account.strip()),
+            )
+            return {'protected_accounts': collector_guard.list_protected_accounts(conn, project)}
+
+    @app.get('/api/collection/collector-browser')
+    def get_collector_browser():
+        return collector_guard.collector_browser_status(_data_dir(), root_dir)
+
+    @app.post('/api/collection/collector-browser/launch')
+    def start_collector_browser(form: collector_guard.CollectorBrowserLaunchForm):
+        return collector_guard.launch_collector_browser(
+            _data_dir(), root_dir, form.origin, form.platform
+        )
+
     @app.get(route + '/{source}')
     def get(project: Identifier, source: Identifier):
         with database() as conn:
-            return public(lookup(conn, project, source))
+            row = lookup(conn, project, source)
+            payload = public(row)
+            if row['signal_lane'] != 'own':
+                protected = collector_guard.protected_tokens_for_platform(conn, project, row['platform'])
+                if protected:
+                    payload['protected_accounts'] = protected
+            return payload
 
     @app.get(route + '/{source}/authors')
     def discover_authors(project: Identifier, source: Identifier):
@@ -711,6 +837,14 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None)
                 raise HTTPException(409, '采集请求已过期')
             if task['collector_label'] and not form.collector_confirmed:
                 raise HTTPException(422, '请先确认任务指定的采集账号标签')
+            if task['signal_lane'] != 'own' and form.detected_viewer:
+                protected_tokens = collector_guard.protected_tokens_for_platform(conn, project, task['platform'])
+                matched = collector_guard.match_protected_viewer(form.detected_viewer, protected_tokens)
+                if matched:
+                    raise HTTPException(
+                        422,
+                        f'已拦截：当前浏览器登录账号「{matched}」是你的受保护发布主号！请切换到「采集专用隔离浏览器」登录采集小号后再采集。',
+                    )
             records = [normalized(task['platform'], item) for item in form.items]
             input_hash = digest(records)
             if task['status'] == 'completed' and task['receipt']:
