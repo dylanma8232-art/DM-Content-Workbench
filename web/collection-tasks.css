@@ -88,13 +88,36 @@
 .guardAdd input { flex: 1 1 200px; min-width: 0; height: 44px; box-sizing: border-box; }
 .guardAdd button { height: 44px; min-height: 44px; margin: 0; }
 #batchAddTasks { grid-column: 1 / -1; justify-self: start; min-height: 44px; }
+#collectionTaskForm .taskOptions,
+#collectionTaskForm .taskOptions[open] {
+  display: block !important;
+  grid-column: 1 / -1;
+  width: 100%;
+}
 .taskOptionsGrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px 16px;
   align-items: end;
+  width: 100%;
+  margin-top: 8px;
 }
 .taskOptionsGrid > label { margin-bottom: 0 !important; }
+html[data-dm-theme="dark"] .laneCard.isActive {
+  background: color-mix(in srgb, var(--accent) 18%, var(--card));
+  border-color: var(--accent);
+}
+html[data-dm-theme="dark"] .laneCard.isActive .laneCardDesc,
+html[data-dm-theme="dark"] .laneCard.isActive .laneCardHead {
+  color: var(--t1);
+}
+html[data-dm-theme="dark"] .collectorGuard {
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+html[data-dm-theme="dark"] .guardBrowserBadge {
+  color: #ffb38a;
+}
 @media (max-width: 1100px) {
   .taskOptionsGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
