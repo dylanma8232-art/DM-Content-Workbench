@@ -561,10 +561,10 @@ def direct_collect(
                             if recheck.get('loginWall') or platform in ('xiaohongshu', 'douyin', 'instagram', 'x'):
                                 need_login = True
 
-            # Enrich top items with detail text + reader comments within bounded time budget
+            # Enrich top items with detail text + reader comments within bounded interactive time budget
             if collected and not need_login:
-                detail_deadline = time.monotonic() + 28
-                for key_id in list(collected.keys())[: min(len(collected), 6)]:
+                detail_deadline = time.monotonic() + 12
+                for key_id in list(collected.keys())[: min(len(collected), 4)]:
                     if time.monotonic() >= detail_deadline:
                         break
                     item = collected[key_id]

@@ -337,8 +337,15 @@
       exportLink.href = '/api/runs/' + encodeURIComponent(item.run_id) + '/export?version=' + version;
       actionBar.append(exportLink);
       if (version === item.version && item.status === '通过') {
-        actionBar.append(button('准备发布 →', () => window.openPublishing({
-          title: item.title, run_id: item.run_id, version: item.version
+        actionBar.append(button('准备发布 →', handle(async () => {
+          const runDetail = await request('/' + encodeURIComponent(item.run_id));
+          const draftBody = runDetail?.payload?.drafts?.[item.version - 1];
+          await window.openPublishing({
+            title: item.title,
+            ...(typeof draftBody === 'string' ? {body: draftBody} : {}),
+            run_id: item.run_id,
+            version: item.version,
+          });
         }), 'primary'));
       } else if (version === item.version) {
         const quickPublish = button('一键审核通过并去发布台 →', handle(async () => {
@@ -346,14 +353,18 @@
           try {
             const runDetail = await request('/' + encodeURIComponent(item.run_id));
             const existingReviews = (runDetail?.payload?.reviews || []).length;
+            const draftBody = runDetail?.payload?.drafts?.[item.version - 1];
             await request('/' + encodeURIComponent(item.run_id) + '/review', 'POST', {
               version: item.version,
               decision: '通过',
               note: '成稿库快捷审核通过',
               expected_review_count: existingReviews,
             });
-            window.openPublishing({
-              title: item.title, run_id: item.run_id, version: item.version
+            await window.openPublishing({
+              title: item.title,
+              ...(typeof draftBody === 'string' ? {body: draftBody} : {}),
+              run_id: item.run_id,
+              version: item.version,
             });
           } finally {
             quickPublish.disabled = false;

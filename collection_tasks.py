@@ -643,7 +643,7 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None,
             raw_items = [normalized(task['platform'], Item.model_validate(row)) for row in outcome.get('items', [])]
             for record in raw_items:
                 limit_comments(record, task['comment_limit'])
-            enriched = list(process_content(task, raw_items)) if raw_items else []
+            enriched = list(process_content(task, raw_items, budget_seconds=14)) if raw_items else []
             return commit(
                 project,
                 source,

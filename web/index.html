@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/overview.css?v=20261127-ui5">
   <link rel="stylesheet" href="/workspace.css?v=20261127-ui2">
   <link rel="stylesheet" href="/library.css?v=20261130-signals">
-  <link rel="stylesheet" href="/collection-tasks.css?v=20261202-v4">
+  <link rel="stylesheet" href="/collection-tasks.css?v=20261202-v5">
   <link rel="stylesheet" href="/publishing.css?v=20261127-ui3">
   <link rel="stylesheet" href="/operator-settings.css?v=20261127-ui4">
   <link rel="stylesheet" href="/chestnut-theme.css?v=20261127-ui5">
@@ -285,11 +285,13 @@
           <fieldset class="platformField"><legend>选择内容平台</legend><input type="hidden" name="platform" value="xiaohongshu"><div class="platformPicker" data-platform-picker></div></fieldset>
           <fieldset class="choiceField"><legend>想跟踪什么</legend><div class="segmentedChoice"><label><input type="radio" name="mode" value="topic" checked><span>一个话题</span></label><label><input type="radio" name="mode" value="account"><span>一个账号</span></label></div></fieldset>
           <label><span id="taskQueryLabel">账号</span><input required name="query" placeholder="输入账号名称"></label>
-          <label>采集账号备注（选填）<input name="collector_label" placeholder="例如：运营用浏览器账号"><span class="fieldHelp">仅作备注。实际采集账号取决于浏览器在该平台的登录状态。</span></label>
-          <details class="taskOptions"><summary>采集条数与频率</summary>
+          <details class="taskOptions"><summary>采集条数、频率与账号备注</summary>
+          <div class="taskOptionsGrid">
           <label>每次最多采多少条<input name="limit" type="number" min="1" max="50" step="1" value="20" required></label>
           <label>每件作品评论上限（0 为关闭）<input name="comment_limit" type="number" min="0" max="20" value="20" required></label>
-          <label>多久采一次<select name="minutes"><option value="0">需要时手动采集</option><option value="60">每小时</option><option value="360">每 6 小时</option><option value="1440">每天</option></select></label></details>
+          <label>多久采一次<select name="minutes"><option value="0">需要时手动采集</option><option value="60">每小时</option><option value="360">每 6 小时</option><option value="1440">每天</option></select></label>
+          <label>采集账号备注（选填）<input name="collector_label" placeholder="例如：采集小号 01"></label>
+          </div></details>
           <button type="submit" class="primary">添加采集任务</button>
         </form>
         <p id="taskReadiness" class="fieldHelp" role="status"></p>
@@ -849,7 +851,7 @@
   <script src="/select-control.js?v=20261202-v4"></script>
   <script src="/reader-signals.js?v=20261202-v4"></script>
   <script src="/peer-report.js?v=20261202-v4"></script>
-  <script src="/library.js?v=20261202-v4"></script>
+  <script src="/library.js?v=20261202-v5"></script>
   <script src="/publishing.js?v=20261201-mt1"></script>
   <script src="/workbench-ux.js?v=20261202-v4"></script>
 </body>

@@ -39,12 +39,12 @@ def media_report(item):
     return {'parts': parts, 'speech': speech if '字幕或转写' in parts else '', 'missing': missing, 'status': item.get('processing_status'),
             'can_retry': parts.get('字幕或转写') is False and bool(item.get('url'))}
 
-def process(platform, rows, topic='', media_cache=None, checkpoint=None):
+def process(platform, rows, topic='', media_cache=None, checkpoint=None, budget_seconds=120):
     import content_media
     import content_understanding
 
     results = []
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + budget_seconds
     for source in rows:
         item = dict(source)
         if time.monotonic() >= deadline:

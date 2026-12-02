@@ -88,7 +88,17 @@
 .guardAdd input { flex: 1 1 200px; min-width: 0; height: 44px; box-sizing: border-box; }
 .guardAdd button { height: 44px; min-height: 44px; margin: 0; }
 #batchAddTasks { grid-column: 1 / -1; justify-self: start; min-height: 44px; }
+.taskOptionsGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 16px;
+  align-items: end;
+}
+.taskOptionsGrid > label { margin-bottom: 0 !important; }
+@media (max-width: 1100px) {
+  .taskOptionsGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 700px) {
-  .laneStrategyPills { grid-template-columns: minmax(0, 1fr); }
+  .laneStrategyPills, .taskOptionsGrid { grid-template-columns: minmax(0, 1fr); }
   .guardAdd .dm-select, .guardAdd > select, .guardAdd button { flex: 1 1 100%; width: 100%; }
 }
