@@ -965,7 +965,13 @@ def board(conn, project, day, settings):
     return result
 
 
-def mount(app, database, project_settings):
+class DraftFromSignalRequest(BaseModel):
+    problem: str = Field(min_length=1, max_length=200)
+    title: str = Field(default='', max_length=200)
+    hook: str = Field(default='', max_length=500)
+
+
+def mount(app, database, project_settings, insert_run=None, persist=None):
     path = '/api/projects/{project}/signals'
 
     @app.get(path)
@@ -1053,6 +1059,132 @@ def mount(app, database, project_settings):
             import notion_kb
             notion_kb.schedule_auto_sync_topics(database, project_settings, project)
         return out
+
+    @app.post(path + '/create-draft', status_code=201)
+    def create_draft_from_signal(project: ProjectId, request: DraftFromSignalRequest):
+        if insert_run is None or persist is None:
+            raise HTTPException(503, '当前环境未挂载成稿生成管线')
+        import os
+        from datetime import UTC
+        import connections
+        import workflow_engine
+
+        locked_now = False
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            settings = project_settings(conn, project)
+            day = datetime.now().date().isoformat()
+            result = board(conn, project, day, settings)
+            wanted = key(request.problem)
+            entry = next((e for e in result['locked'] if key(e['problem']) == wanted), None)
+            if entry is None:
+                entry = next((e for e in result['candidates'] if key(e['problem']) == wanted), None)
+                if entry is None:
+                    raise HTTPException(404, '找不到对应的候选选题，请刷新选题库重试')
+                conn.execute(
+                    'INSERT INTO reader_signal_locks VALUES(?,?,?,?)',
+                    (project, day, wanted, json.dumps(entry, ensure_ascii=False)),
+                )
+                conn.execute(
+                    'DELETE FROM reader_signal_decisions WHERE project=? AND problem_key=?',
+                    (project, wanted),
+                )
+                locked_now = True
+
+            evidence_list = entry.get('evidence') or []
+            materials = []
+            for idx, ev in enumerate(evidence_list[:20], start=1):
+                mat_title = (ev.get('source_label') or ev.get('problem') or entry['problem'])[:200]
+                parts = [ev.get('quote') or '']
+                if ev.get('one_liner') and ev.get('one_liner') not in parts:
+                    parts.append(ev['one_liner'])
+                if ev.get('body_excerpt') and ev.get('body_excerpt') not in parts:
+                    parts.append(ev['body_excerpt'])
+                mat_body = '\n\n'.join(p.strip() for p in parts if p and p.strip()) or mat_title
+                mat = {
+                    'id': idx,
+                    'title': mat_title,
+                    'body': mat_body[:20000],
+                }
+                if ev.get('author'):
+                    mat['author'] = ev['author']
+                if ev.get('source_url'):
+                    mat['url'] = ev['source_url']
+                materials.append(mat)
+            if not materials:
+                materials = [{'id': 1, 'title': entry['problem'][:200], 'body': entry.get('reason') or entry['problem']}]
+
+            chosen_title = (request.title or '').strip() or entry['problem']
+            chosen_hook = (request.hook or '').strip() or entry.get('hook', '')
+            cfg = {**settings, 'project_id': project, 'format': 'signals', 'filename': f'选题成稿 · {chosen_title[:80]}'}
+
+        # Run draft generation outside write lock so model latency never blocks SQLite
+        cleaned = workflow_engine.clean(materials, cfg)
+        analyzed = workflow_engine.analyze(materials, cleaned, {**cfg, 'analysis_engine': 'evidence'})
+        all_ids = [m['id'] for m in materials]
+        topic_obj = {
+            'key': 'signal-1',
+            'id': all_ids[0],
+            'ids': all_ids,
+            'title': chosen_title,
+            'reason': entry.get('reason') or '四维读者信号与作品证据聚合选题',
+        }
+        if chosen_hook:
+            topic_obj['hook'] = chosen_hook
+        if entry.get('payoff'):
+            topic_obj['payoff'] = entry['payoff']
+
+        quotes = '\n'.join(
+            f'- {m["title"]}：{m["body"][:400]}' for m in materials[:8]
+        )
+        audience = cfg.get('audience') or '目标受众读者'
+        style = cfg.get('style') or '文章'
+        used_engine = 'local'
+        content = None
+        if os.getenv('DM_MODEL_BASE_URL', '').strip() and os.getenv('DM_MODEL_NAME', '').strip():
+            try:
+                content = workflow_engine.draft(
+                    topic_obj,
+                    quotes,
+                    audience,
+                    style,
+                    {**cfg, 'engine': 'model'},
+                    connections.generate,
+                )
+                used_engine = 'model'
+            except Exception:
+                content = None
+        if not content:
+            content = workflow_engine.draft(
+                topic_obj,
+                quotes,
+                audience,
+                style,
+                {**cfg, 'engine': 'local'},
+            )
+            used_engine = 'local'
+
+        references = '\n'.join(f'- {m["title"]}（素材 {m["id"]}）' for m in materials)
+        full_draft = f'{content}\n\n来源：\n{references}\n'
+
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            run = insert_run(conn, chosen_title[:100], cfg, materials)
+            run['payload']['cleaned'] = cleaned
+            run['payload'].update(analyzed)
+            run['payload']['topic'] = topic_obj
+            run['payload']['generation'] = {'style': style, 'audience': audience, 'engine': used_engine, 'evidence': quotes}
+            run['payload']['drafts'] = [full_draft]
+            run['payload']['draft_updated'] = datetime.now(UTC).isoformat()
+            run['stage'] = 5
+            persist(conn, run)
+            run_id = run['id']
+
+        if locked_now:
+            import notion_kb
+            notion_kb.schedule_auto_sync_topics(database, project_settings, project)
+
+        return {'run_id': run_id, 'title': chosen_title, 'engine': used_engine}
 
     @app.post(path + '/decision')
     def decide(project: ProjectId, request: Decision):

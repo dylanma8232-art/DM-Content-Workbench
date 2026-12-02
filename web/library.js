@@ -337,9 +337,29 @@
       exportLink.href = '/api/runs/' + encodeURIComponent(item.run_id) + '/export?version=' + version;
       actionBar.append(exportLink);
       if (version === item.version && item.status === '通过') {
-        actionBar.append(button('准备发布', () => window.openPublishing({
+        actionBar.append(button('准备发布 →', () => window.openPublishing({
           title: item.title, run_id: item.run_id, version: item.version
-        }), 'secondary'));
+        }), 'primary'));
+      } else if (version === item.version) {
+        const quickPublish = button('一键审核通过并去发布台 →', handle(async () => {
+          quickPublish.disabled = true;
+          try {
+            const runDetail = await request('/' + encodeURIComponent(item.run_id));
+            const existingReviews = (runDetail?.payload?.reviews || []).length;
+            await request('/' + encodeURIComponent(item.run_id) + '/review', 'POST', {
+              version: item.version,
+              decision: '通过',
+              note: '成稿库快捷审核通过',
+              expected_review_count: existingReviews,
+            });
+            window.openPublishing({
+              title: item.title, run_id: item.run_id, version: item.version
+            });
+          } finally {
+            quickPublish.disabled = false;
+          }
+        }), 'primary');
+        actionBar.append(quickPublish);
       }
     }
     detail.append(actionBar);

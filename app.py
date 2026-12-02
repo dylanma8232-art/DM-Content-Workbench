@@ -1162,7 +1162,7 @@ def check_connection(form:ConnectionCheck):
 
 
 draft_archive.mount(app, database, get_run, project_settings)
-reader_signals.mount(app, database, project_settings)
+reader_signals.mount(app, database, project_settings, insert_run=insert_run, persist=persist)
 stage_bots.mount(app, database, project_settings, get_run, insert_run, persist)
 peer_report.mount(app, database, project_settings)
 service_credentials.mount(app, ROOT)

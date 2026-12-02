@@ -1,4 +1,4 @@
-"""Physical collector browser isolation and publishing-account blocklist guard."""
+"""Physical collector browser isolation, publishing-account guard, and local direct collection."""
 
 from __future__ import annotations
 
@@ -6,17 +6,18 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import psutil
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 
-Text = AnnotatedStr = str
 PLATFORM_ALIASES = {
     'xiaohongshu': 'xiaohongshu',
     '小红书': 'xiaohongshu',
@@ -30,6 +31,14 @@ PLATFORM_ALIASES = {
     'instagram': 'instagram',
     'ig': 'instagram',
     'tiktok': 'tiktok',
+}
+PLATFORM_NAMES = {
+    'xiaohongshu': '小红书',
+    'douyin': '抖音',
+    'bilibili': '哔哩哔哩',
+    'x': 'X',
+    'instagram': 'Instagram',
+    'tiktok': 'TikTok',
 }
 PLATFORM_HOMES = {
     'xiaohongshu': 'https://www.xiaohongshu.com/',
@@ -49,6 +58,7 @@ class GuardAccountForm(BaseModel):
 class CollectorBrowserLaunchForm(BaseModel):
     origin: str = Field(default='http://127.0.0.1:8765', max_length=200)
     platform: Literal['instagram', 'tiktok', 'douyin', 'xiaohongshu', 'bilibili', 'x'] | None = None
+    target_url: str | None = Field(default=None, max_length=2048)
 
 
 def normalize_platform(value: str) -> str | None:
@@ -217,23 +227,29 @@ def find_chromium_browser() -> tuple[str, str] | None:
     return None
 
 
-def _session_running(session_file: Path) -> bool:
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return int(s.getsockname()[1])
+
+
+def _session_info(session_file: Path) -> dict | None:
     if not session_file.is_file():
-        return False
+        return None
     try:
         meta = json.loads(session_file.read_text(encoding='utf-8'))
         pid = int(meta.get('pid') or 0)
         if pid <= 0:
-            return False
+            return None
         proc = psutil.Process(pid)
         if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
-            return False
+            return None
         started = meta.get('create_time')
         if started and abs(proc.create_time() - float(started)) > 2.0:
-            return False
-        return True
+            return None
+        return meta
     except Exception:
-        return False
+        return None
 
 
 def collector_browser_status(data_dir: Path | None, root_dir: Path | None) -> dict:
@@ -244,7 +260,7 @@ def collector_browser_status(data_dir: Path | None, root_dir: Path | None) -> di
     if data_dir is not None:
         profile_dir = Path(data_dir) / 'collector-browser-profile'
         profile_ready = profile_dir.is_dir()
-        running = _session_running(profile_dir / '.collector-session.json')
+        running = _session_info(profile_dir / '.collector-session.json') is not None
     return {
         'supported': browser is not None and data_dir is not None,
         'browser_name': browser[1] if browser else '',
@@ -268,8 +284,9 @@ def validated_local_origin(origin: str) -> str:
 def launch_collector_browser(
     data_dir: Path | None,
     root_dir: Path | None,
-    origin: str,
+    origin: str = 'http://127.0.0.1:8765',
     platform: str | None = None,
+    target_url: str | None = None,
 ) -> dict:
     if data_dir is None:
         raise HTTPException(503, '当前环境未配置本地数据目录，无法创建隔离浏览器沙盒')
@@ -284,9 +301,16 @@ def launch_collector_browser(
     if not first_run.exists():
         first_run.write_text('', encoding='utf-8')
 
+    existing = _session_info(profile_dir / '.collector-session.json')
+    cdp_port = int(existing.get('cdp_port') or 0) if existing else _pick_free_port()
+    if not cdp_port:
+        cdp_port = _pick_free_port()
+
     args = [
         exe_path,
         f'--user-data-dir={profile_dir}',
+        f'--remote-debugging-address=127.0.0.1',
+        f'--remote-debugging-port={cdp_port}',
         '--no-first-run',
         '--no-default-browser-check',
         '--new-window',
@@ -298,9 +322,13 @@ def launch_collector_browser(
             args.append(f'--load-extension={ext_dir}')
             ext_bundled = True
 
-    urls = [f'{safe_origin}/']
-    if platform and platform in PLATFORM_HOMES:
+    urls = []
+    if target_url and target_url.startswith('https://'):
+        urls.append(target_url)
+    elif platform and platform in PLATFORM_HOMES:
         urls.append(PLATFORM_HOMES[platform])
+    else:
+        urls.append(f'{safe_origin}/')
     args.extend(urls)
 
     popen_kwargs: dict = {
@@ -314,15 +342,16 @@ def launch_collector_browser(
         popen_kwargs['start_new_session'] = True
 
     proc = subprocess.Popen(args, **popen_kwargs)
-    try:
-        ps_proc = psutil.Process(proc.pid)
-        create_time = ps_proc.create_time()
-    except Exception:
-        create_time = 0.0
-    (profile_dir / '.collector-session.json').write_text(
-        json.dumps({'pid': proc.pid, 'create_time': create_time, 'browser': browser_name}, ensure_ascii=False),
-        encoding='utf-8',
-    )
+    if not existing:
+        try:
+            ps_proc = psutil.Process(proc.pid)
+            create_time = ps_proc.create_time()
+        except Exception:
+            create_time = 0.0
+        (profile_dir / '.collector-session.json').write_text(
+            json.dumps({'pid': proc.pid, 'create_time': create_time, 'browser': browser_name, 'cdp_port': cdp_port}, ensure_ascii=False),
+            encoding='utf-8',
+        )
     return {
         'launched': True,
         'browser_name': browser_name,
@@ -330,8 +359,269 @@ def launch_collector_browser(
         'running': True,
         'profile_initialized': True,
         'message': (
-            f'已启动独立的 {browser_name} 采集隔离窗口'
-            + ('（已自动挂载 DM 助手扩展）' if ext_bundled else '（请在该窗口扩展管理页加载 tools/publish-extension）')
-            + '。请在该独立窗口只登录采集小号，与你的主浏览器发布大号完全物理隔离。'
+            f'已打开独立的 {browser_name} 采集隔离窗口。'
+            '请在该独立窗口登录你的【采集小号】（与主浏览器的发布大号完全物理隔离），登录好后回工作台直接点「一键本机采集」即可自动抓取！'
         ),
     }
+
+
+_VIEWER_AND_WALL_JS = """
+([platform]) => {
+  const visible = node => !!(node && node.getClientRects && node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden');
+  const panels = document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"], form, .login-container, .login-modal, [data-e2e="login-modal"], .captcha-container, [id*="captcha"]');
+  const hasLoginWall = [...panels].some(panel => visible(panel) && (
+    /登录|登錄|\\blog\\s*in\\b|\\bsign\\s*in\\b|安全验证|滑动验证|请完成验证|人机验证|扫码登录/i.test(panel.innerText || '') ||
+    [...panel.querySelectorAll('input[type="password"]')].some(visible)
+  )) || /(?:请先登录|登录后(?:即可|才能|可)(?:查看|继续)|(?:log|sign) in to (?:continue|view|see)|请完成安全验证)/i.test((document.body?.innerText || '').trim().slice(0, 220));
+
+  const parts = new Set();
+  const add = val => {
+    const clean = String(val || '').trim();
+    if (clean && clean.length <= 120) parts.add(clean);
+  };
+  try {
+    if (platform === 'x') {
+      const switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+      if (switcher?.innerText) switcher.innerText.split('\\n').forEach(add);
+      const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"][href]');
+      if (profile) {
+        const seg = new URL(profile.href, location.origin).pathname.split('/').filter(Boolean)[0];
+        if (seg && !/^(home|explore|notifications|messages|i|settings|search)$/i.test(seg)) add('@' + seg);
+      }
+    } else if (platform === 'xiaohongshu') {
+      for (const a of document.querySelectorAll('.side-bar a[href*="/user/profile/"], .user-side-bar-component a[href*="/user/profile/"], header a[href*="/user/profile/"]')) {
+        add(a.innerText);
+        const m = a.href.match(/\\/user\\/profile\\/([0-9a-fA-F]{24})/);
+        if (m) add(m[1]);
+      }
+    } else if (platform === 'bilibili') {
+      for (const a of document.querySelectorAll('a.header-entry-avatar[href*="space.bilibili.com/"], .bili-header a[href*="space.bilibili.com/"]')) {
+        add(a.innerText);
+        const m = a.href.match(/space\\.bilibili\\.com\\/(\\d+)/);
+        if (m) add(m[1]);
+      }
+      const nick = document.querySelector('.bili-header .nickname-item, .header-avatar-wrap .nickname');
+      if (nick?.innerText) add(nick.innerText);
+    } else if (platform === 'douyin') {
+      for (const a of document.querySelectorAll('header a[href*="/user/"], [data-e2e="douyin-navigation"] a[href*="/user/"]')) {
+        add(a.innerText);
+        const m = a.href.match(/\\/user\\/([A-Za-z0-9_-]{6,128})/);
+        if (m && m[1] !== 'self') add(m[1]);
+      }
+    } else if (platform === 'instagram') {
+      const reserved = new Set(['explore', 'reels', 'direct', 'accounts', 'p', 'reel', 'stories', 'search']);
+      for (const a of document.querySelectorAll('nav a[href^="/"]')) {
+        const seg = new URL(a.href, location.origin).pathname.split('/').filter(Boolean)[0];
+        if (seg && !reserved.has(seg.toLowerCase()) && /^[A-Za-z0-9._]{1,30}$/.test(seg)) add(seg);
+      }
+    } else if (platform === 'tiktok') {
+      for (const a of document.querySelectorAll('header a[href^="/@"], [data-e2e="profile-icon"] a[href^="/@"]')) {
+        const m = new URL(a.href, location.origin).pathname.match(/^\\/@([A-Za-z0-9._]{1,24})/);
+        if (m) add(m[1]);
+      }
+    }
+  } catch {}
+  return {loginWall: hasLoginWall, viewer: [...parts].slice(0, 6).join(' | ')};
+}
+"""
+
+
+def _is_login_redirect(platform: str, current_url: str) -> bool:
+    try:
+        u = urlsplit(current_url)
+    except ValueError:
+        return False
+    return bool(re.search(r'/(?:login|signin|sign-in|passport)(?:/|$)', u.path, re.I))
+
+
+def direct_collect(
+    *,
+    data_dir: Path | None,
+    root_dir: Path | None,
+    platform: str,
+    mode: str,
+    query: str,
+    url: str,
+    limit: int,
+    comment_limit: int,
+    protected_tokens: list[str],
+    allow_own: bool = False,
+) -> dict:
+    """Collect items directly on local machine via structured reader + isolated Playwright profile."""
+    import collection_reader
+
+    root = Path(root_dir) if root_dir else Path(__file__).resolve().parent
+    page_script_path = root / 'tools' / 'publish-extension' / 'collect-page.mjs'
+    detail_script_path = root / 'tools' / 'publish-extension' / 'collect-detail.mjs'
+    if not page_script_path.is_file() or not detail_script_path.is_file():
+        raise HTTPException(503, '采集脚本组件缺失，请检查项目文件完整性')
+
+    page_js = 'args => { ' + page_script_path.read_text(encoding='utf-8').replace('export function collectPage', 'function collectPage', 1) + '; return collectPage(...args); }'
+    detail_js = 'args => { ' + detail_script_path.read_text(encoding='utf-8').replace('export function collectDetail', 'function collectDetail', 1) + '; return collectDetail(...args); }'
+
+    # Step 1: Fast structured reader for public endpoints (e.g., Bilibili topic search)
+    initial_items: list[dict] = []
+    try:
+        initial_items = collection_reader.read(platform, mode, query, url, limit)
+    except collection_reader.CollectionBlocked as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except collection_reader.BrowserRequired:
+        initial_items = []
+
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        if initial_items:
+            return {'items': initial_items, 'viewer': ''}
+        raise HTTPException(503, '本机未安装 Playwright 浏览器运行库，请使用浏览器助手扩展采集') from exc
+
+    profile_dir = (Path(data_dir) / 'collector-browser-profile') if data_dir else None
+    if profile_dir:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+    session_meta = _session_info(profile_dir / '.collector-session.json') if profile_dir else None
+    cdp_port = int(session_meta.get('cdp_port') or 0) if session_meta else 0
+
+    scope = {
+        'platform': platform,
+        'mode': mode,
+        'query': query,
+        'limit': limit,
+        'url': url,
+        'comment_limit': comment_limit,
+    }
+    collected: dict[str, dict] = {row['external_id']: dict(row) for row in initial_items}
+    detected_viewer = ''
+    need_login = False
+
+    with sync_playwright() as p:
+        attached_browser = None
+        persistent_ctx = None
+        temp_page = None
+        try:
+            if cdp_port > 0:
+                try:
+                    attached_browser = p.chromium.connect_over_cdp(f'http://127.0.0.1:{cdp_port}', timeout=5000)
+                    ctx = attached_browser.contexts[0] if attached_browser.contexts else attached_browser.new_context()
+                    temp_page = ctx.new_page()
+                except Exception:
+                    attached_browser = None
+
+            if temp_page is None:
+                launch_kwargs = {'headless': True}
+                if profile_dir:
+                    try:
+                        persistent_ctx = p.chromium.launch_persistent_context(str(profile_dir), channel='chrome', **launch_kwargs)
+                    except Exception:
+                        persistent_ctx = p.chromium.launch_persistent_context(str(profile_dir), **launch_kwargs)
+                    temp_page = persistent_ctx.new_page()
+                else:
+                    attached_browser = p.chromium.launch(channel='chrome', headless=True)
+                    temp_page = attached_browser.new_page()
+
+            if not collected:
+                temp_page.goto(url, wait_until='domcontentloaded', timeout=18000)
+                temp_page.wait_for_timeout(1200)
+                if _is_login_redirect(platform, temp_page.url):
+                    need_login = True
+                else:
+                    state = temp_page.evaluate(_VIEWER_AND_WALL_JS, [platform])
+                    detected_viewer = state.get('viewer') or ''
+                    if not allow_own and detected_viewer:
+                        matched = match_protected_viewer(detected_viewer, protected_tokens)
+                        if matched:
+                            raise HTTPException(
+                                422,
+                                f'已拦截：检测到独立采集浏览器当前登录的是受保护发布主号「{matched}」！请在该独立窗口退出主号、换登采集小号后再采集。',
+                            )
+                    if state.get('loginWall'):
+                        need_login = True
+                    else:
+                        idle = 0
+                        deadline = time.monotonic() + 26
+                        for _ in range(7):
+                            if time.monotonic() >= deadline or len(collected) >= limit:
+                                break
+                            cur = temp_page.url
+                            if _is_login_redirect(platform, cur):
+                                need_login = not bool(collected)
+                                break
+                            try:
+                                res = temp_page.evaluate(page_js, [scope, cur, list(collected.keys()), idle == 2])
+                            except Exception:
+                                break
+                            before = len(collected)
+                            for item in (res or {}).get('items') or []:
+                                collected[item['external_id']] = item
+                            idle = idle + 1 if len(collected) == before else 0
+                            if len(collected) >= limit or idle >= 3:
+                                break
+                            temp_page.wait_for_timeout(900)
+                        if not collected:
+                            recheck = temp_page.evaluate(_VIEWER_AND_WALL_JS, [platform])
+                            if recheck.get('loginWall') or platform in ('xiaohongshu', 'douyin', 'instagram', 'x'):
+                                need_login = True
+
+            # Enrich top items with detail text + reader comments within bounded time budget
+            if collected and not need_login:
+                detail_deadline = time.monotonic() + 28
+                for key_id in list(collected.keys())[: min(len(collected), 6)]:
+                    if time.monotonic() >= detail_deadline:
+                        break
+                    item = collected[key_id]
+                    item.setdefault('content_level', 'summary' if item.get('body') else 'title_only')
+                    item.setdefault('depth_status', 'detail_unavailable')
+                    try:
+                        temp_page.goto(item.get('access_url') or item['url'], wait_until='domcontentloaded', timeout=10000)
+                        temp_page.wait_for_timeout(750)
+                        if _is_login_redirect(platform, temp_page.url):
+                            continue
+                        wall = temp_page.evaluate(_VIEWER_AND_WALL_JS, [platform])
+                        if wall.get('loginWall'):
+                            continue
+                        first = temp_page.evaluate(detail_js, [scope, item, False])
+                        temp_page.wait_for_timeout(300)
+                        second = temp_page.evaluate(detail_js, [scope, item, True])
+                        enriched = second or first
+                        if isinstance(enriched, dict) and enriched.get('external_id') == key_id:
+                            collected[key_id] = enriched
+                    except Exception:
+                        continue
+        finally:
+            if temp_page is not None:
+                try:
+                    temp_page.close()
+                except Exception:
+                    pass
+            if persistent_ctx is not None:
+                try:
+                    persistent_ctx.close()
+                except Exception:
+                    pass
+            if attached_browser is not None and cdp_port == 0:
+                try:
+                    attached_browser.close()
+                except Exception:
+                    pass
+
+    if need_login and not collected:
+        plat_label = PLATFORM_NAMES.get(platform, platform)
+        launched = False
+        if data_dir is not None and find_chromium_browser():
+            try:
+                launch_collector_browser(data_dir, root_dir, target_url=url)
+                launched = True
+            except Exception:
+                launched = False
+        return {
+            'login_required': True,
+            'launched_collector_browser': launched,
+            'items': [],
+            'viewer': detected_viewer,
+            'message': (
+                f'{plat_label}要求登录账号才能读取该页面。'
+                + ('已自动为你弹出「独立采集浏览器」（与你平时登录发布大号的浏览器完全隔离）！' if launched else '请先点击上方「启动独立采集浏览器」，')
+                + '请在该独立窗口登录你的【采集小号】（只需登录一次会自动记住），登录完成后回到本页再点一次「一键本机采集」即可直接入库。'
+            ),
+        }
+
+    return {'login_required': False, 'items': list(collected.values())[:limit], 'viewer': detected_viewer}

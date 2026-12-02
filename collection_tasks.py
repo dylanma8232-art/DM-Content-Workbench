@@ -593,8 +593,74 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None,
     @app.post('/api/collection/collector-browser/launch')
     def start_collector_browser(form: collector_guard.CollectorBrowserLaunchForm):
         return collector_guard.launch_collector_browser(
-            _data_dir(), root_dir, form.origin, form.platform
+            _data_dir(), root_dir, form.origin, form.platform, form.target_url
         )
+
+    @app.post(route + '/{source}/direct-collect')
+    def direct_collect_route(project: Identifier, source: Identifier):
+        token = secrets.token_urlsafe(32)
+        with database() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            task = lookup(conn, project, source)
+            now = time.time()
+            if task['lease_until'] > now:
+                return {'in_progress': True, 'task': public(task), 'message': '该任务正在采集中，请稍候刷新'}
+            protected_tokens = (
+                collector_guard.protected_tokens_for_platform(conn, project, task['platform'])
+                if task['signal_lane'] != 'own'
+                else []
+            )
+            owner = psutil.Process()
+            conn.execute(
+                "UPDATE collection_tasks SET status='reading',attempt_token=?,signature=NULL,lease_until=?,owner_pid=?,owner_started=?,resume_status='ready',last_error='' WHERE project_id=? AND id=?",
+                (token, now + 300, owner.pid, owner.create_time(), project, source),
+            )
+        try:
+            outcome = collector_guard.direct_collect(
+                data_dir=_data_dir(),
+                root_dir=root_dir,
+                platform=task['platform'],
+                mode=task['mode'],
+                query=task['query'],
+                url=task['url'],
+                limit=task['limit'],
+                comment_limit=task['comment_limit'],
+                protected_tokens=protected_tokens,
+                allow_own=task['signal_lane'] == 'own',
+            )
+            if outcome.get('login_required'):
+                with database() as conn:
+                    conn.execute(
+                        "UPDATE collection_tasks SET status='browser',lease_until=0,last_error=? WHERE project_id=? AND id=?",
+                        (outcome['message'], project, source),
+                    )
+                    return {
+                        'login_required': True,
+                        'launched_collector_browser': outcome.get('launched_collector_browser', False),
+                        'task': public(lookup(conn, project, source)),
+                        'message': outcome['message'],
+                    }
+            raw_items = [normalized(task['platform'], Item.model_validate(row)) for row in outcome.get('items', [])]
+            for record in raw_items:
+                limit_comments(record, task['comment_limit'])
+            enriched = list(process_content(task, raw_items)) if raw_items else []
+            return commit(
+                project,
+                source,
+                token,
+                [Item.model_validate(row) for row in enriched],
+                'reading',
+            )
+        except Exception as exc:
+            err_msg = exc.detail if isinstance(exc, HTTPException) else '本机采集未完成，可重试或改用浏览器扩展'
+            with database() as conn:
+                conn.execute(
+                    "UPDATE collection_tasks SET status='failed',lease_until=0,last_error=? WHERE project_id=? AND id=? AND attempt_token=?",
+                    (str(err_msg)[:240], project, source, token),
+                )
+            if isinstance(exc, HTTPException):
+                raise
+            raise HTTPException(502, str(err_msg)) from exc
 
     @app.get(route + '/{source}')
     def get(project: Identifier, source: Identifier):
@@ -768,7 +834,33 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None,
                     run['payload']['cleaned'] = clean(materials, run['payload']['config'])
                     run['stage'] = 2
                     persist(conn, run)
-                    dispatch_collected_run(conn, run, 'analysis')
+                    analysis_job = dispatch_collected_run(conn, run, 'analysis')
+                    if not analysis_job:
+                        import workflow_engine
+                        analyzed = workflow_engine.analyze(
+                            materials,
+                            run['payload']['cleaned'],
+                            {**run['payload']['config'], 'analysis_engine': 'evidence'},
+                        )
+                        run['payload'].update(analyzed)
+                        insights = analyzed.get('insights', [])
+                        themes = analyzed.get('themes', [])
+                        by_id = {m['id']: m for m in materials}
+                        base_cands = [
+                            {
+                                'key': f'item-{ins["id"]}',
+                                'ids': [ins['id']],
+                                'title': by_id[ins['id']]['title'],
+                                'reason': ins.get('quote') or by_id[ins['id']]['title'],
+                            }
+                            for ins in insights
+                            if ins.get('id') in by_id
+                        ]
+                        run['payload']['recommendations'] = workflow_engine.rank_candidates(
+                            materials, insights, themes, run['payload']['config'], base_cands
+                        )
+                        run['stage'] = 3
+                        persist(conn, run)
                 run_id = run['id']
                 from reader_signals import ingest_work_signal
                 kept_ids = ({row['id'] for row in run['payload'].get('cleaned', []) if row.get('reason') == '保留'}

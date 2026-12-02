@@ -60,21 +60,35 @@
   #collectionTaskForm button { width: 100%; }
 }
 /* Multi-select lane cards + collector account guard */
+#collectionTaskForm > .collectorGuard { grid-column: 1 / -1; margin: 0; }
+.laneStrategyHead { align-items: center; }
+.laneStrategyHead > .formActions,
+.readerDaily .sectionTitle > .formActions { margin-top: 0 !important; align-items: center; }
 .laneStrategyPills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.laneCard { display: grid; gap: 8px; align-content: start; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--card); }
+.laneCard { display: grid; gap: 8px; align-content: start; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--card); transition: border-color 140ms ease, background-color 140ms ease; }
 .laneCard.isActive { border-color: var(--accent); background: var(--accent-bg); }
-.laneCardHead { display: flex; align-items: center; gap: 10px; min-height: 28px; margin: 0; cursor: pointer; font-weight: 650; }
+.laneCardHead { display: flex; align-items: center; gap: 10px; min-height: 28px; margin: 0 !important; cursor: pointer; font-weight: 650; }
+.laneModeBadge { margin-left: auto; padding: 2px 8px; border-radius: 999px; background: var(--subtle); color: var(--t2); font-size: 11.5px; font-weight: 580; }
+.laneCard.isActive .laneModeBadge { background: var(--card); color: var(--accent-ink); }
 .laneCardDesc { margin: 0; color: var(--t2); font-size: 12.5px; line-height: 1.55; }
-.laneTargets { display: grid; gap: 6px; margin: 0; font-size: 12.5px; font-weight: 600; }
-.laneTargets textarea { min-height: 64px; width: 100%; box-sizing: border-box; resize: vertical; }
-.collectorGuard { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--accent-line); border-radius: 12px; background: var(--accent-bg); }
-.collectorGuard h3 { margin: 0 0 6px; font-size: 15px; }
+.laneTargets { display: grid; gap: 6px; margin: 4px 0 0 !important; font-size: 12.5px; font-weight: 600; }
+.laneTargets textarea { min-height: 72px !important; width: 100%; box-sizing: border-box; resize: vertical; background: var(--card); }
+.collectorGuard { padding: 14px 16px; border: 1px solid var(--accent-line); border-radius: 12px; background: color-mix(in srgb, var(--accent-bg) 72%, var(--card)); }
+.collectorGuard h3 { margin: 0 0 6px; font-size: 14.5px; color: var(--t1); }
 .collectorGuard .fieldHelp { margin: 6px 0; }
+.guardLaunchRow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 10px 0; }
+.guardLaunchRow > button { min-height: 44px; margin: 0; }
+.guardBrowserBadge { font-size: 12.5px; color: var(--accent-ink); font-weight: 580; }
 .guardChips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.guardChips:empty { display: none; }
 .guardChip { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--card); font-size: 12.5px; }
-.guardChip button { min-height: 28px; padding: 2px 8px; font-size: 12px; }
-.guardAdd { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
+.guardChip button { min-height: 26px; padding: 2px 8px; font-size: 12px; margin: 0; }
+.guardAdd { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; margin-top: 8px; }
 .guardAdd .dm-select, .guardAdd > select { flex: 0 0 150px; width: 150px; }
 .guardAdd input { flex: 1 1 200px; min-width: 0; height: 44px; box-sizing: border-box; }
-.guardAdd button { height: 44px; margin: 0; }
-@media (max-width: 700px) { .laneStrategyPills { grid-template-columns: minmax(0, 1fr); } }
+.guardAdd button { height: 44px; min-height: 44px; margin: 0; }
+#batchAddTasks { grid-column: 1 / -1; justify-self: start; min-height: 44px; }
+@media (max-width: 700px) {
+  .laneStrategyPills { grid-template-columns: minmax(0, 1fr); }
+  .guardAdd .dm-select, .guardAdd > select, .guardAdd button { flex: 1 1 100%; width: 100%; }
+}

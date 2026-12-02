@@ -538,6 +538,36 @@
             }
           };
 
+          const makeDraftBtn = isPrimary => {
+            const btn = element('button', isPrimary ? '一键生成初稿（进成稿库）→' : '锁定并生成初稿 →', isPrimary ? 'primary' : 'secondary');
+            btn.type = 'button';
+            btn.onclick = handle(async () => {
+              const oldText = btn.textContent;
+              btn.disabled = true;
+              btn.textContent = '正在生成初稿…';
+              try {
+                const created = await api(endpoint(project) + '/create-draft', 'POST', {
+                  problem: topic.problem,
+                  title: chosenTitle || topic.problem,
+                  hook: chosenHook || '',
+                });
+                if (typeof refreshNavigationCounts === 'function') refreshNavigationCounts(project);
+                if (typeof notify === 'function') {
+                  notify(`已生成初稿《${created.title}》（${created.engine === 'model' ? 'AI 大模型撰写' : '证据原句拼装'}），已为你打开成稿库！`, 'ok');
+                }
+                if (typeof window.openLibrary === 'function') {
+                  await window.openLibrary('drafts', {run_id: created.run_id});
+                } else {
+                  await load();
+                }
+              } finally {
+                btn.disabled = false;
+                btn.textContent = oldText;
+              }
+            });
+            return btn;
+          };
+
           if (!locked) {
             const actions = element('div', '', 'stageActionBar');
             const choices = topic.action ? {restore: '放回候选池'} : {lock: '锁定此题', ...decisions};
@@ -550,12 +580,12 @@
                 await load();
               });
               actions.append(button);
-              if (action === 'lock') actions.append(copyBtn, copyJsonBtn);
+              if (action === 'lock') actions.append(makeDraftBtn(false), copyBtn, copyJsonBtn);
             }
             card.append(actions);
           } else {
             const actions = element('div', '', 'stageActionBar');
-            actions.append(copyBtn, copyJsonBtn);
+            actions.append(makeDraftBtn(true), copyBtn, copyJsonBtn);
             card.append(actions);
           }
           return card;

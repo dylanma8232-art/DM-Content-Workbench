@@ -94,7 +94,7 @@
   function syncLaneUI() {
     const s = typeof currentProject === 'function' ? (currentProject()?.settings || {}) : {};
     const niche = (s.niche_name || '').trim();
-    strategyTitle.textContent = niche ? `勾选采集路线（可多选）· 赛道「${niche}」` : '勾选要开启的采集路线（可多选）';
+    strategyTitle.textContent = niche ? `第 2 步 · 勾选采集路线（支持多选 1～4 条）· 赛道「${niche}」` : '第 2 步 · 勾选要开启的采集路线（支持多选 1～4 条）';
     syncStrategySpec();
   }
   const laneChecks = new Map();
@@ -103,7 +103,8 @@
     const card = element('div', '', 'laneCard');
     const head = element('label', '', 'laneCardHead');
     const box = element('input'); box.type = 'checkbox'; box.dataset.lane = key;
-    head.append(box, element('strong', specInit.label));
+    const modeBadge = element('small', specInit.mode === 'topic' ? '按关键词搜' : '按账号主页', 'laneModeBadge');
+    head.append(box, element('strong', specInit.label), modeBadge);
     const target = element('label', specInit.mode === 'topic' ? '话题关键词（多个用逗号或换行分隔）' : '账号名或主页链接（多个用逗号或换行分隔）', 'laneTargets');
     const area = element('textarea'); area.rows = 2; area.placeholder = specInit.example; area.dataset.laneTarget = key;
     target.append(area); target.hidden = true;
@@ -112,22 +113,40 @@
     laneChecks.set(key, box); laneTargets.set(key, area);
     strategyPills.append(card);
   }
-  const batchBtn = element('button', '批量添加所选路线的采集任务', 'primary');
+  const selectAllLanesBtn = element('button', '全选 4 条路线', 'ghost');
+  selectAllLanesBtn.type = 'button';
+  selectAllLanesBtn.onclick = () => {
+    const allChecked = selectedLanes().length === laneChecks.size;
+    for (const [, box] of laneChecks) {
+      box.checked = !allChecked;
+      box.onchange();
+    }
+    selectAllLanesBtn.textContent = !allChecked ? '清空勾选（切回单条模式）' : '全选 4 条路线';
+  };
+  headActions.prepend(selectAllLanesBtn);
+
+  const batchBtn = element('button', '批量创建所选路线的采集任务', 'primary');
   batchBtn.type = 'button'; batchBtn.hidden = true; batchBtn.id = 'batchAddTasks';
   const batchHint = element('p', '', 'fieldHelp'); batchHint.hidden = true;
   function selectedLanes() { return [...laneChecks].filter(([, box]) => box.checked).map(([key]) => key); }
   function updateBatchMode() {
-    const on = selectedLanes().length > 0;
+    const count = selectedLanes().length;
+    const on = count > 0;
     for (const node of [fields.query.closest('label'), fields.mode[0]?.closest('fieldset'), laneBox]) if (node) node.hidden = on;
     const submit = form.querySelector('button[type=submit]');
     submit.hidden = on; batchBtn.hidden = !on; batchHint.hidden = !on;
-    batchHint.textContent = on ? `已选 ${selectedLanes().length} 条路线：每条路线填写各自的目标，点击按钮一次创建全部任务。不勾选任何路线则按下方「单条」方式添加。` : '';
+    selectAllLanesBtn.textContent = count === laneChecks.size ? '清空勾选（切回单条模式）' : '全选 4 条路线';
+    batchBtn.textContent = on ? `批量创建所选 ${count} 条路线的采集任务` : '批量创建所选路线的采集任务';
+    batchHint.textContent = on ? `已勾选 ${count} 条路线：在每条路线卡片内填好关键词或账号（可填多个），点击上方按钮一次全部创建。` : '';
   }
   fields.signal_lane.addEventListener('change', () => syncStrategySpec(fields.signal_lane.value));
-  strategyHead.querySelector('strong,div');
-  strategyTitle.textContent = '第 2 步 · 勾选要开启的采集路线（可多选）';
+  const platformFieldset = form.querySelector('.platformField');
+  const platformLegend = platformFieldset?.querySelector('legend');
+  if (platformLegend) platformLegend.textContent = '第 1 步 · 选择内容平台';
+  strategyTitle.textContent = '第 2 步 · 勾选要开启的采集路线（支持多选 1～4 条）';
   strategyPanel.append(strategyHead, strategyPills, strategySpec);
-  form.prepend(strategyPanel);
+  if (platformFieldset) platformFieldset.after(strategyPanel);
+  else form.prepend(strategyPanel);
   form.querySelector('button[type=submit]').after(batchBtn, batchHint);
   const platformNames = [['xiaohongshu', '小红书'], ['bilibili', 'B站'], ['douyin', '抖音'], ['instagram', 'Instagram'], ['tiktok', 'TikTok'], ['x', 'X']];
   let session;
@@ -304,6 +323,10 @@
         const schedule = needsBrowser ? '本轮等待你在扩展中确认。' : '下次计划采集：' + new Date(task.due * 1000).toLocaleString('zh-CN', {hour12:false}) + '（到期后请用扩展继续）';
         row.append(element('p', schedule, 'cardHintInline'));
       }
+      const directRun = button('一键本机采集（免插件）', () => {
+        if (current(ctx)) mutate(ctx, task, false, 'direct-collect');
+      }, 'primary');
+      directRun.dataset.operation = 'direct-collect';
       const run = button(needsBrowser ? '去登录并继续' : '立即采集', () => {
         if (!current(ctx)) return;
         if (needsBrowser) {
@@ -311,13 +334,13 @@
           window.postMessage({type: 'dm-collect-open', project: ctx.project, source: task.id}, location.origin);
           notice.textContent = '已请求打开平台页面。请核对当前登录账号，在目标页打开 DM 发布助手并确认采集。';
         } else mutate(ctx, task, false);
-      });
+      }, 'secondary');
       const remove = button('删除任务', () => {
         if (current(ctx) && window.confirm(`删除「${task.query}」采集任务？`)) mutate(ctx, task, true);
       }, 'ghost');
-      remove.disabled = run.disabled = ctx.busy.has(task.id) || running;
+      remove.disabled = run.disabled = directRun.disabled = ctx.busy.has(task.id) || running;
       run.dataset.operation = 'run';
-      actions.append(run);
+      actions.append(directRun, run);
       if (task.last_run_id) {
         const retry = button('重新解析上一批素材', () => mutate(ctx, task, false, 'reprocess'), 'ghost');
         retry.disabled = ctx.busy.has(task.id) || running;
@@ -325,9 +348,14 @@
         actions.append(retry);
       }
       const batch = task.run_id;
-      if (batch) actions.append(button('查看采集结果', () => {
-        if (current(ctx)) window.openLibrary('materials', {run_id: batch});
-      }, 'ghost'));
+      if (batch) {
+        actions.append(button('查看采集结果', () => {
+          if (current(ctx)) window.openLibrary('materials', {run_id: batch});
+        }, 'ghost'));
+        actions.append(button('去选题库定题 →', () => {
+          if (current(ctx)) byId('topicsNav')?.click();
+        }, 'secondary'));
+      }
       if (batch && task.batch_partial > 0) actions.append(button('查看缺项素材（' + task.batch_partial + '）', () => {
         if (current(ctx)) window.openLibrary('materials', {run_id: batch, partial_only: true});
       }, 'ghost'));
@@ -386,24 +414,31 @@
   async function mutate(ctx, task, deleting, operation = 'run') {
     if (!current(ctx) || ctx.busy.has(task.id)) return;
     ctx.busy.add(task.id);
-    notice.textContent = deleting ? '正在删除任务…' : operation === 'reprocess' ? '正在补齐已采素材的解析，原素材会保留。' : '正在准备本轮扩展采集…';
+    notice.textContent = deleting
+      ? '正在删除任务…'
+      : operation === 'reprocess'
+        ? '正在补齐已采素材的解析，原素材会保留。'
+        : operation === 'direct-collect'
+          ? '正在本机直接采集并解析作品与评论（约 5～25 秒），请稍候…'
+          : '正在准备本轮扩展采集…';
     render(ctx);
     const path = `${ctx.path}/${encodeURIComponent(task.id)}`;
     try {
       const result = await api(deleting ? path : `${path}/${operation}`, deleting ? 'DELETE' : 'POST');
       if (!current(ctx)) return;
       if (deleting) notice.textContent = '任务已删除。';
-      else if (result.in_progress) notice.textContent = result.message;
+      else if (result.in_progress || result.login_required) notice.textContent = result.message;
       else if (result.browser) {
-        notice.textContent = '请点击本任务的「去登录并继续」，然后在目标页用扩展确认采集。';
+        notice.textContent = '请点击本任务的「去登录并继续」，然后在目标页用扩展确认采集；或直接点「一键本机采集（免插件）」。';
       } else {
         task.run_id = result.run_id;
         task.batch_partial = result.batch_partial;
         render(ctx);
+        if (typeof refreshNavigationCounts === 'function') refreshNavigationCounts(ctx.project);
         const quality = result.batch_partial == null ? '' : `本批解析有缺项 ${result.batch_partial} 条。`;
         const imported = result.imported ?? (result.added ?? 0) + (result.updated ?? 0);
         const duplicates = result.source_duplicates ?? result.duplicates ?? 0;
-        notice.textContent = `本批收录 ${imported} 条，跳过重复 ${duplicates} 条${result.skipped_quality != null ? '，跳过低质量 '+result.skipped_quality+' 条' : ''}。${quality}${result.run_id ? ' 点击「查看采集结果」核对内容。' : ' 本次未生成新批次。'}`;
+        notice.textContent = `采集完成！本批收录 ${imported} 条，跳过重复 ${duplicates} 条${result.skipped_quality != null ? '，跳过低质量 '+result.skipped_quality+' 条' : ''}。${quality}${result.run_id ? ' 已自动生成候选选题，可点「去选题库定题 →」直接写稿！' : ' 本次未生成新批次。'}`;
       }
       await refresh(ctx);
     } catch (error) {
@@ -471,15 +506,15 @@
   const guardPanel = element('section', '', 'collectorGuard');
   guardPanel.setAttribute('aria-label', '采集账号安全');
   const guardStatus = element('div', '', 'guardBody');
-  guardPanel.append(element('h3', '第 1 步 · 采集账号安全：别用发布主号去采集'),
-    element('p', '登录平台采集会让平台看到该账号的访问行为。请用一个专门的采集小号，并在下方「独立采集浏览器」里登录，它与你日常发布用的浏览器完全隔离；工作台还会拦截已登记的发布主号。', 'fieldHelp'), guardStatus);
-  byId('taskReadiness').closest('#collectionTasks').querySelector('form#collectionTaskForm').before(guardPanel);
+  guardPanel.append(element('h3', '第 3 步 · 采集账号安全隔离（确保绝不用发布做号主号采集）'),
+    element('p', '需要登录才能看的平台（如小红书、抖音、X），请点下方「启动独立采集浏览器」并在弹出的专属小号窗口登录【采集小号】——它的登录状态与你日常发布大号的浏览器 100% 物理隔离；同时下方登记的发布主号一旦被检测到登录会自动熔断拦截。', 'fieldHelp'), guardStatus);
+  form.querySelector('.taskOptions').before(guardPanel);
   function renderGuard(ctx, data) {
     const browser = data.collector_browser || {};
     const accounts = data.protected_accounts || [];
     guardStatus.replaceChildren();
-    const row = element('div', '', 'formActions');
-    const launch = button(browser.running ? '独立采集浏览器已打开 · 再打开一个窗口' : '启动独立采集浏览器（登录采集小号）', async () => {
+    const row = element('div', '', 'guardLaunchRow');
+    const launch = button(browser.running ? '独立采集小号浏览器运行中 · 打开当前平台页' : '启动独立采集浏览器（小号隔离沙盒）', async () => {
       launch.disabled = true;
       try {
         const res = await api('/api/collection/collector-browser/launch', 'POST', {origin: location.origin, platform: fields.platform.value});
@@ -488,8 +523,9 @@
       } catch (error) { notice.textContent = error.message; } finally { launch.disabled = false; }
     }, 'secondary');
     launch.disabled = !browser.supported;
-    row.append(launch);
-    guardStatus.append(row, element('p', browser.supported ? `使用 ${browser.browser_name}，数据保存在本机 collector-browser-profile，与日常浏览器的登录互不相通${browser.extension_bundled ? '；采集助手扩展会自动加载。' : '。'}` : '未找到可用的 Chrome / Edge，无法启动独立采集浏览器。', 'fieldHelp'));
+    const hint = element('span', browser.supported ? `本机 ${browser.browser_name} 独立沙盒 · 与主浏览器 Cookie 彻底隔离` : '未检测到 Chrome / Edge', 'guardBrowserBadge');
+    row.append(launch, hint);
+    guardStatus.append(row);
     const names = element('div', '', 'guardChips');
     for (const item of accounts) {
       const chip = element('span', `${platformNames.find(([id]) => id === item.platform)?.[1] || item.platform} · ${item.account}（${item.source}）`, 'guardChip');
@@ -501,14 +537,23 @@
       names.append(chip);
     }
     guardStatus.append(element('p', accounts.length ? '已保护的发布主号（采集时若检测到登录的是它们，会被拦截）：' : '还没有登记发布主号。在「账号总览」添加的运营账号会自动受保护，也可手动补充：', 'fieldHelp'), names);
-    const add = element('form', '', 'guardAdd');
+    const add = element('div', '', 'guardAdd');
     const sel = element('select'); sel.setAttribute('aria-label', '主号所在平台');
     for (const [id, name] of platformNames) sel.add(new Option(name, id));
     sel.value = fields.platform.value || 'xiaohongshu';
-    const input = element('input'); input.placeholder = '发布主号的名称或 @账号'; input.maxLength = 120; input.required = true; input.setAttribute('aria-label', '发布主号名称');
-    const go = element('button', '登记为受保护主号', 'secondary'); go.type = 'submit';
+    const input = element('input'); input.placeholder = '发布主号的名称或 @账号'; input.maxLength = 120; input.setAttribute('aria-label', '发布主号名称');
+    const go = element('button', '登记为受保护主号', 'secondary'); go.type = 'button';
+    const submitGuard = async () => {
+      const val = input.value.trim();
+      if (!val) { input.focus(); return; }
+      try {
+        await api(`/api/projects/${ctx.project}/collection-guard/accounts`, 'POST', {platform: sel.value, account: val});
+        refresh(ctx);
+      } catch (error) { notice.textContent = error.message; }
+    };
+    go.onclick = submitGuard;
+    input.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); submitGuard(); } };
     add.append(sel, input, go);
-    add.onsubmit = async event => { event.preventDefault(); try { await api(`/api/projects/${ctx.project}/collection-guard/accounts`, 'POST', {platform: sel.value, account: input.value.trim()}); refresh(ctx); } catch (error) { notice.textContent = error.message; } };
     guardStatus.append(add);
   }
 
