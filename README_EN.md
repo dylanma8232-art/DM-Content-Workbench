@@ -2,65 +2,77 @@
 
 # DM Content Workbench (`DM-Content-Workbench`)
 
-**Turn source posts and reader questions into a pool of topics. Start with the daily top three, check the original evidence, and choose what to write.**
-
-Preview topic preferences against an earlier batch in project settings. The workflow page opens the daily shortlist and full pool. Drafting, review and publication tracking are optional after selection. [Requirements and acceptance criteria (Chinese)](documents/选题工作台完整需求单.md)
-
-Version 2.1 adds per-work comment sampling (0–20), comparisons of 2–20 peer accounts by collection date, and a daily shortlist backed by the full candidate pool. Assign separate assistants to cleaning, analysis and topic selection in project settings. Start the bundled worker on the workbench computer to connect a cloud model. [Worker setup](documents/阶段助手接入.md) · [Release notes](CHANGELOG.md)
+**Turn scattered posts, reader comments, audio/video, and docs into quote-backed topics and approved drafts — combining multi-platform collection, evidence-based topic discovery, versioned review, one-click studio form filling, and unified daily account analytics in one local workbench**
 
 <p>
   <a href="README.md"><img alt="简体中文" src="https://img.shields.io/badge/语言-简体中文-2b2927?style=flat-square"></a>
   <a href="README_EN.md"><img alt="English" src="https://img.shields.io/badge/Language-English-c8521b?style=flat-square"></a>
   <a href="https://github.com/dylanma8232-art/DM-Content-Workbench/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/dylanma8232-art/DM-Content-Workbench?display_name=tag&style=flat-square"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab?style=flat-square">
-  <img alt="SQLite Local Storage" src="https://img.shields.io/badge/Storage-Local_SQLite-2e7d32?style=flat-square">
+  <img alt="Local SQLite" src="https://img.shields.io/badge/Storage-Local_SQLite-2e7d32?style=flat-square">
   <a href="LICENSE"><img alt="License: CC BY-NC-SA 4.0" src="https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-b45309?style=flat-square"></a>
 </p>
 
-[What It Does](#what-it-does) · [Key Features](#key-features) · [Quick Start](#quick-start) · [Releases](https://github.com/dylanma8232-art/DM-Content-Workbench/releases) · [License](#license)
+[Why DM Content Workbench](#why-dm-content-workbench) · [Core Capabilities](#core-capabilities) · [Workspaces](#workspaces) · [3-Step Quickstart](#3-step-quickstart) · [License](#license) · [Changelog](CHANGELOG.md)
 
 </div>
 
 ---
 
-## What It Does
+## Why DM Content Workbench
 
-When creating content or running multiple social media accounts, three daily headaches slow everything down:
+Running content channels or producing research-backed posts typically runs into three daily bottlenecks:
 
-1. **Materials are scattered everywhere, making it hard to verify original quotes**: saved posts, interview audio, and PDFs live in different folders; when writing, you can't remember where a specific quote came from.
-2. **Draft revisions get messy, and publishing requires repetitive copy-pasting**: after three or four edits, nobody knows which version was approved, and you still have to copy-paste titles and body text into each platform's creator studio.
-3. **Checking daily account metrics means switching across a dozen tabs**: tracking follower growth, views, and engagement across Xiaohongshu, Bilibili, Douyin, WeChat, and X takes too many logins, and missed daily entries go unnoticed.
+- **Scattered source materials with lost citations**: saved posts, comment threads, interview recordings, and PDFs live in separate places, making it painful to trace where an exact quote came from.
+- **Messy draft revisions and repetitive copy-pasting**: multiple edits obscure which draft was actually approved, followed by tedious copy-pasting across creator studios.
+- **Switching across a dozen tabs for daily metrics**: tracking followers, views, and engagement across Xiaohongshu, Bilibili, Douyin, WeChat, and X takes endless logins, and missed daily reports easily slip through.
 
-**`DM Content Workbench`** brings the entire workflow into a single local web app on your computer:
-**collect posts/files and extract text from images & audio → generate topic ideas backed by original quotes → write and approve versioned drafts → fill creator studio forms in one click, while tracking all your accounts' daily stats on one dashboard.**
+**`DM Content Workbench`** consolidates the entire loop into a **local SQLite-backed web app on your computer** — no mandatory cloud accounts required.
 
 ---
 
-## Key Features
+## Core Capabilities
 
 <p align="center">
   <img src="assets/overview.png" alt="Account Overview — multi-platform metrics, missing-report reminders, and 7-day trends" width="100%">
-  <br><sub><b>All account daily metrics on one screen</b>: track followers, views, engagement, posts, and 7-day trends across platforms with one-click reminders for missing daily reports</sub>
+  <br><sub><b>Unified Daily Account Analytics</b>: track followers, day-over-day growth, views, engagement, posts, and 7-day trends across platforms with automatic reminders for missing daily entries</sub>
 </p>
 
 <table>
   <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="assets/evidence.png" alt="Quote-backed topic ideas" width="100%">
-      <br><sub><b>Quote-backed topics</b>: every topic suggestion attaches verbatim quotes and visual notes so you can jump straight back to the source material</sub>
+    <td width="50%" valign="top">
+      <img src="assets/evidence.png" alt="Quote-backed topic discovery" width="100%">
+      <br>
+      <b>Quote-Backed Topic Discovery</b>: collect competitor posts and reader comments via the companion browser extension, or import local docs/audio/video with local OCR & speech transcription. Every shortlisted topic links directly back to verbatim quotes and timestamps.
     </td>
-    <td width="50%" align="center" valign="top">
+    <td width="50%" valign="top">
       <img src="assets/draft-review.png" alt="Versioned draft review and publishing" width="100%">
-      <br><sub><b>Versioned review & one-click form filling</b>: approve specific draft versions, archive to Notion/Feishu, or auto-fill Xiaohongshu and Bilibili draft forms via the companion browser extension</sub>
+      <br>
+      <b>Versioned Review & One-Click Publishing Prep</b>: manage draft revisions, derive platform-specific variants, archive approved drafts to Notion (with one-click database provisioning) or Feishu Base, and pre-fill creator studio forms via the browser extension.
     </td>
   </tr>
 </table>
 
 ---
 
-## Quick Start
+## Workspaces
 
-Requires **Python 3.12** (UI is in Simplified Chinese; runs 100% locally with SQLite and requires no external cloud accounts):
+| Workspace | Purpose |
+|---|---|
+| **`Account Overview`** | Track multi-platform follower growth, views, engagement, and 7-day trends; spot and fill missing daily reports in one click |
+| **`Content Workflow`** | Monitor 5-stage batch progress (`Collect → Clean → Analyze → Select Topic → Draft`) and jump straight into the daily shortlist |
+| **`Collection`** | Capture posts & comments from Xiaohongshu, Bilibili, Douyin, X, Instagram, and TikTok, import single URLs, compare peer accounts, or sync Notion / Feishu |
+| **`Library`** | Store imported files, PDFs, images, and audio/video with local OCR & speech-to-text extraction; combine items into topic batches |
+| **`Topics`** | Review the daily top picks and full candidate pool with attached verbatim evidence before locking a topic |
+| **`Drafts`** | Write, version, review, and adapt drafts per platform; export Markdown or sync approved drafts back to Notion / Feishu |
+| **`Publishing`** | Run pre-publish checks on approved drafts and auto-fill titles and body text in target creator studios via the browser extension |
+| **`Settings`** | Configure topic preferences, OpenAI-compatible or local Ollama models, per-stage assistants, Notion / Feishu connections, and storage paths |
+
+---
+
+## 3-Step Quickstart
+
+Requires **Python 3.12** (UI is in Simplified Chinese; runs locally on SQLite):
 
 ```bash
 git clone https://github.com/dylanma8232-art/DM-Content-Workbench.git
@@ -71,17 +83,19 @@ python3.12 -m venv .venv
 .venv/bin/python tools/start_local_workbench.py
 ```
 
-On Windows, create the environment with `py -3.12 -m venv .venv` and use `.venv\Scripts\python.exe` in the next two commands.
+- **macOS 1-Click Launcher**: Double-click [`启动工作台.command`](启动工作台.command) in the repository root.
+- **Windows PowerShell**: Run `py -3.12 -m venv .venv`, then use `.\.venv\Scripts\python.exe` for `pip install` and `tools/start_local_workbench.py`.
+- **Docker**: Run `docker compose up --build -d --wait`, then open `http://127.0.0.1:8765`.
 
-Open `http://127.0.0.1:8765` in your browser (or double-click `启动工作台.command` on macOS). For Docker self-hosting, run `docker compose up --build -d --wait`.
-
-See the full Chinese guide in [README.md](README.md) and version history in [GitHub Releases](https://github.com/dylanma8232-art/DM-Content-Workbench/releases).
+See the full Chinese guide in [README.md](README.md) and version history in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## License
 
-Licensed under **[CC BY-NC-SA 4.0](LICENSE)** (Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International) for personal and non-commercial use. Commercial use is prohibited; adaptations must preserve attribution and be shared under the same license. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licensed under **[CC BY-NC-SA 4.0](LICENSE)** (Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International) for personal and non-commercial use. Commercial use, paid redistribution, or bundled resale is strictly prohibited; adaptations must preserve attribution and use the same license. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+---
 
 ## Author
 
