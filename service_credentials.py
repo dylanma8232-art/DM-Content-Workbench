@@ -72,8 +72,12 @@ def mount(app: FastAPI, root: Path):
 
     @app.post('/api/service-credentials/notion')
     async def notion_credentials(request: Request):
-        return save(*await _form(request, api=False))
+        from starlette.concurrency import run_in_threadpool
+        alias, token = await _form(request, api=False)
+        return await run_in_threadpool(save, alias, token)
 
     @app.post('/api/service-credentials/api')
     async def api_credentials(request: Request):
-        return save(*await _form(request, api=True))
+        from starlette.concurrency import run_in_threadpool
+        alias, token = await _form(request, api=True)
+        return await run_in_threadpool(save, alias, token)

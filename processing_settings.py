@@ -69,8 +69,12 @@ def _base(value: str) -> str:
         except ValueError:
             address = None
         loopback = host.lower() == 'localhost' or (address is not None and address.is_loopback)
+        lan_allowed = os.getenv('DM_ALLOW_LAN_AI') == '1' and (
+            (address is not None and address.is_private)
+            or host.lower().endswith(('.local', '.internal'))
+        )
         public = address.is_global if address else host.lower() != 'localhost' and '.' in host and not host.lower().endswith(('.localhost', '.local', '.internal'))
-        if not ((url.scheme == 'http' and loopback) or (url.scheme == 'https' and public)):
+        if not ((url.scheme == 'http' and (loopback or lan_allowed)) or (url.scheme == 'https' and (public or lan_allowed))):
             raise ValueError()
         if port is not None and not 1 <= port <= 65535:
             raise ValueError()
@@ -185,8 +189,8 @@ def _local(root):
     with httpx.Client(timeout=0.5, trust_env=False, follow_redirects=False) as client:
         if _detect(client):
             return
-        python = root / '.venv-local-ai/bin/python'
-        if not python.is_file() or not os.access(python, os.X_OK):
+        python = root / '.venv-local-ai' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        if not python.is_file() or (os.name != 'nt' and not os.access(python, os.X_OK)):
             raise HTTPException(503, '请先安装本地引擎环境 .venv-local-ai，再启用本地处理')
         try:
             log = root / '.dm-data/engine-service.log'

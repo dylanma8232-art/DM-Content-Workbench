@@ -152,7 +152,7 @@
       view = date(focused.getFullYear(), focused.getMonth());
       trigger.setAttribute('aria-expanded', 'true');
       panel.hidden = false;
-      if (panel.showPopover) panel.showPopover();
+      if (panel.showPopover) { try { panel.showPopover(); } catch {} }
       render(true);
     };
     const choose = (value, singleDay = false) => {
@@ -243,10 +243,10 @@
         trigger.prepend(label);
         trigger.title = '选择日期范围';
         refreshDateRange(input);
-        const syncDisabled = () => { trigger.disabled = input.disabled || input.readOnly; };
-        syncDisabled();
-        new MutationObserver(syncDisabled).observe(input, { attributes: true, attributeFilter: ['disabled', 'readonly'] });
       }
+      const syncDisabled = () => { trigger.disabled = input.disabled || input.readOnly; };
+      syncDisabled();
+      new MutationObserver(syncDisabled).observe(input, { attributes: true, attributeFilter: ['disabled', 'readonly'] });
       input.addEventListener('click', (event) => { event.preventDefault(); open(input, trigger); });
       trigger.addEventListener('click', (event) => { event.preventDefault(); open(input, trigger); });
       input.addEventListener('keydown', (event) => {
@@ -273,13 +273,13 @@
       if (active && !active.input.isConnected) close();
     }).observe(document.body, { childList: true, subtree: true });
     document.addEventListener('pointerdown', (event) => {
-      if (active && !panel.contains(event.target) && event.target !== active.trigger && !active.trigger.contains(event.target)) close();
+      if (active && !panel.contains(event.target) && event.target !== active.trigger && !active.trigger.contains(event.target) && event.target !== active.input) close();
     });
     document.addEventListener('focusin', (event) => {
-      if (active && !panel.contains(event.target) && event.target !== active.trigger) close();
+      if (active && !panel.contains(event.target) && event.target !== active.trigger && event.target !== active.input) close();
     });
     document.addEventListener('keydown', (event) => {
-      if (active && event.key === 'Escape') { event.preventDefault(); close(true); }
+      if (active && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
     });
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);

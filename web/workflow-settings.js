@@ -64,6 +64,10 @@
   function localJump(id) {
     let target = byId(id);
     if (!target) return;
+    if (target.classList.contains('advancedCollapsed')) {
+      target.classList.remove('advancedCollapsed');
+      target.dataset.explicitOpen = '1';
+    }
     if (target.hidden || window.matchMedia('(max-width: 700px)').matches) {
       window.configurationCenter?.open(id);
       target = byId(id);
@@ -99,6 +103,80 @@
     const scopeHelp = help(scope);
     scopeHelp.id = 'workflowConfigScope';
     content.append(scopeHelp);
+
+    const SCENARIO_PRESETS = [
+      {
+        label: '📱 短视频 / 小红书爆款',
+        desc: '重痛点原话 · 30字过滤 · 14天防撞题 · 口播脚本',
+        values: {
+          min_length: 30, dedup_mode: 'similar', exclude_official_news: true, recent_collision_days: 14,
+          heat_weight: 'pain_first', daily_topic_limit: 3, style: '短视频口播脚本', target_words: 600,
+        },
+      },
+      {
+        label: '📝 公众号 / 深度专栏',
+        desc: '重证据长文 · 100字过滤 · 1800字深度稿',
+        values: {
+          min_length: 100, dedup_mode: 'similar', exclude_official_news: true, recent_collision_days: 14,
+          heat_weight: 'balanced', daily_topic_limit: 3, style: '深度专栏文章', target_words: 1800,
+        },
+      },
+      {
+        label: '🔍 行业竞品与情报追踪',
+        desc: '全保留 · 热度+实用优先 · 研究简报',
+        values: {
+          min_length: 1, dedup_mode: 'exact', exclude_official_news: false, recent_collision_days: 7,
+          heat_weight: 'ai_practical', daily_topic_limit: 5, style: '行业研究简报', target_words: 1200,
+        },
+      },
+    ];
+    const scenarioBox = element('div', '', 'scenarioPresetBar');
+    scenarioBox.append(element('span', '一键套用内容场景预设（免手动调几十项参数）：', 'presetLabel'));
+    const scenarioBtns = element('div', '', 'scenarioPresetRow');
+    for (const sc of SCENARIO_PRESETS) {
+      const btn = element('button', sc.label, 'presetChip');
+      btn.type = 'button';
+      btn.title = sc.desc;
+      btn.onclick = () => {
+        for (const [k, v] of Object.entries(sc.values)) {
+          const ctrl = form.elements[k];
+          if (!ctrl) continue;
+          if (ctrl.type === 'checkbox') ctrl.checked = Boolean(v);
+          else ctrl.value = String(v);
+          window.DMSelect?.refresh?.(ctrl);
+        }
+        updateHelp();
+        if (typeof notify === 'function') notify(`已套用「${sc.label}」参数，点下方「保存项目默认规则」生效。`, 'ok');
+      };
+      scenarioBtns.append(btn);
+    }
+    scenarioBox.append(scenarioBtns);
+    content.append(scenarioBox);
+
+    const advancedRulesToggle = element('button', '展开进阶微调规则（清洗 / 分析 / 选题 / 归档，默认已调优）', 'ghost advancedRulesToggle');
+    advancedRulesToggle.type = 'button';
+    advancedRulesToggle.id = 'toggleAdvancedRules';
+    advancedRulesToggle.setAttribute('aria-expanded', 'false');
+    const advancedStages = new Set(['cleaningConfig', 'analysisConfig', 'topicConfig', 'archiveConfig']);
+    let advancedExpanded = false;
+    function syncAdvancedRulesVisibility() {
+      advancedRulesToggle.setAttribute('aria-expanded', String(advancedExpanded));
+      advancedRulesToggle.textContent = advancedExpanded
+        ? '收起进阶微调规则（仅保留常用赛道与写稿项）'
+        : '展开进阶微调规则（清洗 / 分析 / 选题 / 归档，默认已调优）';
+      for (const id of advancedStages) {
+        const fs = byId(id);
+        if (fs && !fs.dataset.explicitOpen) fs.classList.toggle('advancedCollapsed', !advancedExpanded);
+      }
+    }
+    advancedRulesToggle.onclick = () => {
+      advancedExpanded = !advancedExpanded;
+      for (const id of advancedStages) {
+        const fs = byId(id);
+        if (fs) delete fs.dataset.explicitOpen;
+      }
+      syncAdvancedRulesVisibility();
+    };
     form.setAttribute('aria-describedby', [form.getAttribute('aria-describedby'), scopeHelp.id].filter(Boolean).join(' '));
 
     for (const section of sections) {
@@ -154,6 +232,9 @@
         fixedNote.classList.add('workflowFieldWide');
         group.append(fixedNote);
       }
+      if (advancedStages.has(section.id)) {
+        group.classList.add('advancedCollapsed');
+      }
       if (section.id === 'analysisConfig') {
         const status = help('');
         status.id = 'workflowModelHelp';
@@ -203,7 +284,7 @@
     save.type = 'submit';
     save.textContent = '保存项目默认规则';
     const actions = element('div', '', 'formActions');
-    actions.append(save);
+    actions.append(save, advancedRulesToggle);
     content.append(actions);
     form.replaceChildren(content);
     form.dataset.workflowSettings = 'ready';

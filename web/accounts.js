@@ -80,6 +80,7 @@ function platformCard(brand, accounts, isRange) {
         const project = projectId;
         await api('/api/projects/' + project + '/reporting-period','PUT',{platform:row.platform,account:row.account,active,day:effective.value});
         if (project === projectId && !byId('overview').hidden) await home();
+        notify('已更新应报期间设置。', 'ok');
       });
       period.append(change);
     }

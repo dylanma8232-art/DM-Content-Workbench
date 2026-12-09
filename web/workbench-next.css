@@ -502,12 +502,16 @@ button.ghost:hover:not(:disabled) {
 /* Floating Modern Toast Notification (#notice) */
 #notice {
   position: fixed;
-  top: 20px;
+  top: auto;
+  bottom: 24px;
   right: 24px;
-  z-index: 9500;
+  z-index: 9600;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   max-width: min(440px, calc(100vw - 32px));
   margin: 0;
-  padding: 12px 18px;
+  padding: 12px 14px 12px 18px;
   border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--card);
@@ -520,6 +524,36 @@ button.ghost:hover:not(:disabled) {
 }
 #notice:empty {
   display: none;
+}
+#notice .noticeText {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+#notice .noticeClose {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin: -2px -4px -2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#notice .noticeClose::before {
+  content: '×';
+  font-size: 18px;
+  line-height: 1;
+}
+#notice .noticeClose:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 #notice[data-tone="ok"]:not(:empty) {
   padding-inline-start: 50px;
@@ -785,7 +819,7 @@ button.ghost:hover:not(:disabled) {
 
 /* Focus Bento & Progress Bento */
 .homeLead .focusBento {
-  background: linear-gradient(115deg, #f3ebdc 0%, #faf8f4 46%, var(--card) 74%);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--accent-bg) 75%, var(--card)) 0%, var(--bg-elevated) 46%, var(--card) 74%);
   border: 1px solid var(--line);
 }
 #stageMix {
@@ -2430,5 +2464,192 @@ dialog.blindDialog {
     flex: 1 1 calc(50% - 6px);
     padding-inline: 10px;
     font-size: 13px;
+  }
+}
+
+/* Comprehensive Dark-Mode Surface Harmonization (eliminates legacy hardcoded white surfaces) */
+[data-dm-theme="dark"] .onboardingStrip,
+[data-dm-theme="dark"] .homeLead section,
+[data-dm-theme="dark"] #pipeline button,
+[data-dm-theme="dark"] .recentPanel,
+[data-dm-theme="dark"] .activity,
+[data-dm-theme="dark"] #library .lib-shell,
+[data-dm-theme="dark"] #library .lib-filters,
+[data-dm-theme="dark"] #library .lib-list,
+[data-dm-theme="dark"] #library .lib-detail,
+[data-dm-theme="dark"] #library .lib-row,
+[data-dm-theme="dark"] #library .lib-card,
+[data-dm-theme="dark"] .runCard,
+[data-dm-theme="dark"] .stageCard,
+[data-dm-theme="dark"] .sourceRow,
+[data-dm-theme="dark"] .resultBox,
+[data-dm-theme="dark"] .workFold,
+[data-dm-theme="dark"] .configCard,
+[data-dm-theme="dark"] .dm-date-picker {
+  background: var(--card);
+  color: var(--t1);
+  border-color: var(--line);
+}
+[data-dm-theme="dark"] #library .lib-row:hover,
+[data-dm-theme="dark"] #library .lib-row[aria-current="true"],
+[data-dm-theme="dark"] #pipeline button:hover,
+[data-dm-theme="dark"] .activity li,
+[data-dm-theme="dark"] .dm-date-day:hover {
+  background: var(--bg-elevated);
+}
+[data-dm-theme="dark"] input,
+[data-dm-theme="dark"] textarea,
+[data-dm-theme="dark"] select {
+  background: var(--bg-elevated);
+  color: var(--t1);
+  border-color: var(--line-strong);
+}
+
+/* Simplified Configuration Center: 3-Step Quick Setup, Presets & Progressive Disclosure */
+.quickSetupStrip {
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--accent-line);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--accent-bg) 55%, var(--card)) 0%, var(--card) 75%);
+  display: grid;
+  gap: 12px;
+}
+.quickSetupHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+.quickSetupHead strong {
+  font-size: 15px;
+  color: var(--t1);
+}
+.quickSetupCards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.quickStepCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--t1);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+.quickStepCard:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.quickStepCard.isDone {
+  border-color: var(--good-line);
+  background: color-mix(in srgb, var(--good-bg) 35%, var(--card));
+}
+.quickStepBadge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--t2);
+}
+.quickStepCard.isDone .quickStepBadge {
+  background: var(--good-bg);
+  color: var(--good);
+}
+.quickStepCard strong {
+  font-size: 14px;
+  margin-top: 2px;
+}
+.quickStepCard small {
+  font-size: 12px;
+  color: var(--t2);
+  line-height: 1.45;
+}
+.quickStepAction {
+  margin-top: auto;
+  padding-top: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.settingsTabsCore {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.advancedSettingsFold {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.advancedSettingsFold > summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t2);
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+.advancedSettingsFold > summary:hover {
+  background: var(--subtle);
+  color: var(--t1);
+}
+.settingsTabsAdvanced {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.providerPresetBar,
+.scenarioPresetBar,
+.welcomeQuickPresets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+}
+.scenarioPresetRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.providerPresetBar .presetChip.isActive,
+.welcomeQuickPresets .presetChip.isActive {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+#rules fieldset.stageSettings.advancedCollapsed,
+fieldset.stageSettings.advancedCollapsed {
+  display: none !important;
+}
+.configSection,
+.workCard,
+fieldset.stageSettings,
+#collectionTasks,
+#onlineLibraries {
+  scroll-margin-top: 84px;
+}
+.advancedRulesToggle {
+  font-size: 13px;
+}
+@media (max-width: 780px) {
+  .quickSetupCards {
+    grid-template-columns: 1fr;
   }
 }

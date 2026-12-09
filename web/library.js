@@ -981,8 +981,8 @@
       page.status.value = saved.status;
       if (saved.source) page.source.add(new Option(saved.source, saved.source, true, true));
       if (page.since) {
-        page.since.value = page.until.min = saved.since;
-        page.until.value = page.since.max = saved.until;
+        page.since.value = page.until.min = saved.since || '';
+        page.until.value = page.since.max = saved.until || '';
         page.since.closest('details').open = Boolean(saved.since || saved.until);
       }
     }

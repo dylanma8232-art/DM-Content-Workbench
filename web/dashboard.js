@@ -107,10 +107,36 @@ function element(tag, text = '', className = '') {
   return node;
 }
 
+let noticeTimer = null;
+function clearNotice() {
+  if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
+  const box = byId('notice');
+  if (box) box.replaceChildren();
+}
 function notify(message, tone = 'error') {
   const box = byId('notice');
+  if (!box) return;
+  if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
   box.dataset.tone = tone;
-  box.textContent = message || '';
+  const text = String(message || '').trim();
+  if (!text) {
+    box.replaceChildren();
+    return;
+  }
+  const msg = element('span', text, 'noticeText');
+  const close = element('button', '', 'noticeClose');
+  close.type = 'button';
+  close.setAttribute('aria-label', '关闭提示');
+  close.onclick = clearNotice;
+  box.replaceChildren(msg, close);
+  const ttl = tone === 'error' ? 8500 : 4500;
+  const scheduleHide = () => {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(clearNotice, ttl);
+  };
+  box.onmouseenter = () => { if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; } };
+  box.onmouseleave = () => { if (box.childElementCount) scheduleHide(); };
+  scheduleHide();
 }
 
 function request(path, method = 'GET', body) {
@@ -149,7 +175,7 @@ function handle(action) {
     } catch (error) {
       notify(error.message, 'error');
     } finally {
-      if (control) control.disabled = false;
+      if (control && control.dataset?.keepDisabled !== '1') control.disabled = false;
     }
   };
 }
@@ -986,9 +1012,13 @@ byId('file').onchange = handleImport(async current => {
     upload.append('file', file);
     notify('正在解析提取正文…', 'info');
     const response = await fetch('/api/import-extract', {method: 'POST', body: upload});
-    const result = await response.json();
+    const result = await response.json().catch(() => {
+      throw Error(`正文提取失败（HTTP ${response.status}），请检查文件格式或工作台状态。`);
+    });
     if (!current()) return;
-    if (!response.ok) throw Error(result.detail);
+    if (!response.ok) {
+      throw Error(typeof result?.detail === 'string' ? result.detail : `正文提取失败（HTTP ${response.status}），请检查文件格式与大小限制。`);
+    }
     content = result.content;
     extracted = result.type;
     format = 'json';
@@ -1354,7 +1384,7 @@ async function openConfigSection(sectionId, options = {}) {
   }
   if (!sectionId) return;
   window.configurationCenter?.open(sectionId);
-  const target = byId(sectionId)||(['reportConnector','draftConnector'].includes(sectionId)?byId('thirdParty'):null);
+  const target = byId(sectionId)||(['reportConnector','draftConnector','feishuConnector'].includes(sectionId)?byId('thirdParty'):null);
   if (!target) return;
   let ancestor = target;
   while (ancestor) {
@@ -1375,11 +1405,12 @@ byId('backFromSettings').onclick=handle(async()=>{
   const origin=settingsOrigin;settingsOrigin=null;
   if(origin.library){await origin.library.restore();return;}
   if (origin.panel === 'detail' && origin.run) { await show(origin.run, undefined, origin.route.origin); return; }
+  let restored = false;
   if (origin.panel === 'setup' && importDraft?.project === projectId) view('setup');
-  else if (origin.route && origin.route.project === projectId) await restoreRoute(origin.route);
+  else if (origin.route && origin.route.project === projectId) { await restoreRoute(origin.route); restored = true; }
   else await home();
-  if(origin.panel==='overview')await refreshSyncControls(projectId, reportRequest);
-  if(origin.panel==='publishing')await window.openPublishing();
+  if (!restored && origin.panel === 'overview') await refreshSyncControls(projectId, reportRequest);
+  if (!restored && origin.panel === 'publishing') await window.openPublishing();
   window.scrollTo({top:origin.scroll,behavior:'instant'});
 });
 byId('projectSettings').onclick = handle(() => renderSettings());
@@ -1475,6 +1506,10 @@ byId('newProject').onsubmit = handle(async () => {
   const project = await api('/api/projects', 'POST', {name});
   if (version !== navigationVersion) { await loadProjects(); return; }
   projectId = project.id;
+  if (typeof readerSignals !== 'undefined' && readerSignals?.resetEntry) readerSignals.resetEntry();
+  if (typeof stageBotSettings !== 'undefined' && stageBotSettings?.close) stageBotSettings.close();
+  if (typeof resetImportDraft === 'function') resetImportDraft(null);
+  pendingRuleEdits = null;
   onlineSourceEditor.reset();
   await loadProjects();
 
@@ -1521,6 +1556,7 @@ byId('rules').onsubmit = handle(async () => {
   if (id !== projectId) return;
   pendingRuleEdits = false;
   await loadProjects();
+  window.configurationCenter?.refreshQuickStrip?.();
   notify('项目默认规则已保存，后续导入与采集将自动生效', 'ok');
 });
 
@@ -1954,7 +1990,9 @@ byId('refreshHomeBtn').onclick = handle(async () => {
   await Promise.all([refreshOverview(), historyList()]);
 });
 byId('manageSources').onclick = handle(() => openConfigSection('collectionTasks'));
-for (const id of ['homeWelcome','settingsWelcome']) byId(id).onclick = () => view('welcome');
+let forceShowWelcomeForm = false;
+byId('homeWelcome').onclick = () => { forceShowWelcomeForm = false; view('welcome'); };
+byId('settingsWelcome').onclick = () => { forceShowWelcomeForm = true; view('welcome'); };
 function showSetupEntry(visible) {
   setupComplete = !visible;
   byId('homeWelcome').hidden = !visible;
@@ -1976,7 +2014,8 @@ async function prepareWelcome() {
   resume.textContent = '正在读取项目…';
   const runs = await request('?project_id=' + projectId);
   if (version !== navigationVersion) return;
-  const existing = setupComplete || runs.length > 0;
+  const existing = !forceShowWelcomeForm && (setupComplete || runs.length > 0);
+  forceShowWelcomeForm = false;
   welcome.hidden = existing;
   resume.hidden = !existing;
   if (!existing) return;
@@ -2030,6 +2069,16 @@ function updateWelcomeLibrary() {
 byId('welcomeForm').elements.query.addEventListener('input', updateWelcomeLibrary);
 byId('welcomeForm').querySelectorAll('[name=library_provider]').forEach(input => input.onchange = updateWelcomeLibrary);
 updateWelcomeLibrary();
+for (const chip of document.querySelectorAll('#welcomeQuickPresets [data-welcome-style]')) {
+  chip.addEventListener('click', () => {
+    const f = byId('welcomeForm').elements;
+    if (!f.name.value.trim() || f.name.value.trim() === '我的内容项目') f.name.value = chip.dataset.welcomeName || f.name.value;
+    f.audience.value = chip.dataset.welcomeAudience || '';
+    f.style.value = chip.dataset.welcomeStyle || '文章';
+    for (const b of document.querySelectorAll('#welcomeQuickPresets .presetChip')) b.classList.toggle('isActive', b === chip);
+    notify(`已填入「${chip.textContent.trim()}」预设，可直接点下方按钮创建项目。`, 'ok');
+  });
+}
 
 byId('welcomeForm').onsubmit = handle(async event => {
   const welcome = byId('welcomeForm');

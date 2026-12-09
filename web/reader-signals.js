@@ -185,6 +185,7 @@
         syncLaneUI();
         const lanes = getLanes();
         const data = await api(endpoint(project));
+        if (!panel.isConnected || (typeof projectId !== 'undefined' && project !== projectId)) return;
         const reviewsOpen = body.querySelector('.readerReviews')?.open || false;
         body.replaceChildren();
         const projSettings = typeof currentProject === 'function' ? (currentProject()?.settings || {}) : {};

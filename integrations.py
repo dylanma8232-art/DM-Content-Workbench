@@ -62,7 +62,14 @@ def send_feishu_webhook(url: str, title: str, markdown_body: str, *, color: str 
             follow_redirects=False,
         ) as response:
             response.raise_for_status()
-            raw = b"".join(response.iter_bytes())
+            raw_chunks = []
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > 256 * 1024:
+                    raise HTTPException(502, "飞书接口返回内容过大")
+                raw_chunks.append(chunk)
+            raw = b"".join(raw_chunks)
             try:
                 parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
             except ValueError:
@@ -470,15 +477,18 @@ def mount(app, database, project_settings, account_day, write_account_day, get_r
                 title = f"📋 今日精选选题短名单 · {proj_name}（{today}）"
                 color = "blue"
                 chunks = []
-                if locked:
-                    chunks.append(f"🔒 **今日已锁选题**：{locked['problem']}")
+                locked_items = locked if isinstance(locked, list) else ([locked] if isinstance(locked, dict) else [])
+                for locked_item in locked_items:
+                    if isinstance(locked_item, dict) and locked_item.get("problem"):
+                        chunks.append(f"🔒 **今日已锁选题**：{locked_item['problem']}")
                 if not shortlist:
                     chunks.append("当前滚动窗口内暂无候选选题，请先通过四维采集或导入补充作品与评论信号。")
                 for idx, item in enumerate(shortlist, 1):
                     plan = item.get("action_plan") or {}
-                    viability = (plan.get("viability") or {}).get("label") or "待评估"
+                    viability_obj = plan.get("viability") or {}
+                    viability = viability_obj.get("grade") or viability_obj.get("label") or "待评估"
                     pillar = plan.get("pillar") or "通用栏目"
-                    what_to_do = plan.get("what_to_do") or item.get("payoff") or ""
+                    what_to_do = plan.get("what_to_make") or plan.get("what_to_do") or item.get("payoff") or ""
                     chunks.append(
                         f"**{idx}. {item['problem']}**\n"
                         f"栏目：`{pillar}` ｜ 诊断：{viability} ｜ 依据：{len(item.get('evidence') or [])} 条\n"

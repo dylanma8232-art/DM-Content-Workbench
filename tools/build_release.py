@@ -30,7 +30,7 @@ web/style.css web/overview.css web/account-overview.css web/workspace.css web/li
 web/icons/instagram.svg web/icons/tiktok.svg web/icons/x.svg web/icons/wechat.svg web/icons/xhs.svg web/icons/douyin.svg web/icons/bilibili.svg web/icons/youtube.svg
 tests/date-picker-browser.py tests/test_workflow_engine.py tests/test_workflow_settings.py tests/test_service_credentials.py tests/test_draft_archive.py
 tests/test_account_daily.py tests/test_workbench.py tests/test_extensions.py tests/test_collection.py tests/test_library.py
-tests/test_references.py tests/test_integrations.py tests/test_publishing.py tests/test_notion_kb.py tests/test_social_and_updater.py tests/test_collection_tasks.py tests/test_collector_guard.py tests/test_collection_reader.py tests/test_collection_depth.py tests/test_content_media.py tests/test_content_understanding.py tests/test_content_pipeline.py tests/test_local_ai.py tests/test_local_asr.py tests/test_processing_settings.py tests/test_online_libraries.py tests/test_onboarding_collection.py tests/browser_acceptance.py
+tests/test_references.py tests/test_integrations.py tests/test_publishing.py tests/test_notion_kb.py tests/test_social_and_updater.py tests/test_collection_tasks.py tests/test_collector_guard.py tests/test_collection_reader.py tests/test_collection_depth.py tests/test_content_media.py tests/test_content_understanding.py tests/test_content_pipeline.py tests/test_local_ai.py tests/test_local_asr.py tests/test_processing_settings.py tests/test_online_libraries.py tests/test_onboarding_collection.py tests/test_fullchain_hardening.py tests/browser_acceptance.py
 '''.split()
 
 

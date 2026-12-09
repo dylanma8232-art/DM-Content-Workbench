@@ -127,7 +127,10 @@ def unload_vision():
     vision = None
     gc.collect()
     import mlx.core as mx
-    mx.clear_cache()
+    if hasattr(mx, 'clear_cache'):
+        mx.clear_cache()
+    elif hasattr(mx, 'metal') and hasattr(mx.metal, 'clear_cache'):
+        mx.metal.clear_cache()
 
 
 def complete(form):

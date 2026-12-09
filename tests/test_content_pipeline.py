@@ -164,8 +164,9 @@ with TestClient(app.app) as client, patch('content_pipeline.process', side_effec
         path=f'{self.base}/{task["id"]}'
         first = self.collect(path, [self.item])
         run=self.client.get(f'/api/runs/{first["run_id"]}').json()
-        self.assertEqual(run['stage'],2)
+        self.assertEqual(run['stage'],3)
         self.assertIn('cleaned',run['payload'])
+        self.assertIn('recommendations',run['payload'])
         self.assertEqual(run['payload']['materials'][0]['raw']['processing_status'],'partial')
         missing = self.client.get('/api/projects/1/library/materials', params={'run_id': first['run_id'], 'partial_only': True}).json()
         self.assertEqual(first['batch_partial'], 1)
@@ -202,9 +203,11 @@ with TestClient(app.app) as client, patch('content_pipeline.process', side_effec
         run_id=result['run_id']
         run=self.client.get(f'/api/runs/{run_id}').json()
         self.assertEqual(run['payload']['cleaned'][0]['reason'],'保留')
-        advanced=self.client.post(f'/api/runs/{run_id}/advance',json={'stage':2})
-        advanced.raise_for_status()
-        run=self.client.get(f'/api/runs/{run_id}').json()
+        if run['stage'] == 2:
+            advanced=self.client.post(f'/api/runs/{run_id}/advance',json={'stage':2})
+            advanced.raise_for_status()
+            run=self.client.get(f'/api/runs/{run_id}').json()
+        self.assertEqual(run['stage'],3)
         self.assertEqual(run['payload']['insights'][0]['source_kind'],'analysis')
         self.assertIn('内容解析',run['payload']['recommendations'][0]['reason'])
         evidence=app.evidence_text(run['payload'],{'id':1})

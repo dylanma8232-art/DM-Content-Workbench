@@ -59,7 +59,7 @@ def stop_existing_workbench(folder: Path, port: int = 8765):
 
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
-        if get(f'http://127.0.0.1:{port}/api/setup') is None:
+        if get(f'http://127.0.0.1:{port}/health') is None:
             return True
         time.sleep(0.2)
     return False
@@ -99,7 +99,7 @@ def restart_workbench_only():
     stop_existing_workbench(folder, 8765)
     wb = start_service(
         folder, 'workbench', ROOT / '.venv' / interpreter,
-        'app:app', 8765, '/api/setup', lambda health: 'project_id' in health and 'complete' in health
+        'app:app', 8765, '/health', lambda health: health.get('ready') is True
     )
     meta_file = folder / 'local-services.json'
     existing = {}
@@ -120,11 +120,11 @@ def start():
     interpreter = Path('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
     update_receipt = updater.startup_auto_update(ROOT, folder)
-    if update_receipt.get('updated') and get('http://127.0.0.1:8765/api/setup') is not None:
+    if update_receipt.get('updated') and get('http://127.0.0.1:8765/health') is not None:
         stop_existing_workbench(folder, 8765)
 
     receipt = {'workbench': start_service(folder, 'workbench', ROOT / '.venv' / interpreter,
-        'app:app', 8765, '/api/setup', lambda health: 'project_id' in health and 'complete' in health)}
+        'app:app', 8765, '/health', lambda health: health.get('ready') is True)}
     if update_receipt.get('updated'):
         receipt['updated_commit'] = update_receipt.get('commit')
     try:

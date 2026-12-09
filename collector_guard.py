@@ -563,8 +563,8 @@ def direct_collect(
 
             # Enrich top items with detail text + reader comments within bounded interactive time budget
             if collected and not need_login:
-                detail_deadline = time.monotonic() + 12
-                for key_id in list(collected.keys())[: min(len(collected), 4)]:
+                detail_deadline = time.monotonic() + 25
+                for key_id in list(collected.keys())[: min(len(collected), 10)]:
                     if time.monotonic() >= detail_deadline:
                         break
                     item = collected[key_id]

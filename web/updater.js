@@ -35,9 +35,12 @@
       modeSelect.value = data.mode;
     }
     modeSelect.disabled = !data.supported;
+    modeSelect.dataset.keepDisabled = modeSelect.disabled ? '1' : '';
     checkBtn.disabled = !data.supported;
+    checkBtn.dataset.keepDisabled = checkBtn.disabled ? '1' : '';
     applyBtn.hidden = !data.update_available;
     applyBtn.disabled = !data.supported || !data.update_available || !data.clean_worktree;
+    applyBtn.dataset.keepDisabled = applyBtn.disabled ? '1' : '';
 
     const loc = data.local_commit;
     if (loc) {

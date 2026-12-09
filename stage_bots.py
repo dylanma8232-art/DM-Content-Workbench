@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -13,6 +14,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from stage_playbook import BRIEFS, RULE_FIELDS, SOURCE_STRATEGIES
 from analysis import recommendations
@@ -182,8 +184,9 @@ def local_admin(request:Request):
         local = ipaddress.ip_address(host).is_loopback
     except ValueError:
         local = host=='testclient' and request.url.hostname=='testserver'
+    basic_authed = bool(os.environ.get('DM_BASIC_AUTH', '').strip()) and request.headers.get('authorization', '').lower().startswith('basic ')
     origin = request.headers.get('origin')
-    if (not local or (origin and origin != str(request.base_url).rstrip('/'))
+    if ((not local and not basic_authed) or (origin and origin != str(request.base_url).rstrip('/'))
             or request.headers.get('sec-fetch-site')=='cross-site'):
         raise HTTPException(403,'仅限本机工作台管理助手')
 
@@ -412,17 +415,21 @@ def mount(app, database, settings, get_run, insert_run, persist):
             form = Bot.model_validate_json(await request.body())
         except ValueError:
             raise HTTPException(422,'助手名称、开关或凭据格式无效') from None
-        with transaction(project_id) as conn:
-            try:
-                conn.execute('''INSERT INTO stage_bots(project,id,name,enabled,verifier) VALUES(?,?,?,?,?) ON CONFLICT(project,id) DO UPDATE SET
-                    name=excluded.name,enabled=excluded.enabled,verifier=coalesce(excluded.verifier,stage_bots.verifier),
-                    last_seen=CASE WHEN excluded.verifier IS NOT NULL AND excluded.verifier IS NOT stage_bots.verifier
-                        THEN NULL ELSE stage_bots.last_seen END''',
-                    (project_id,bot_id,form.name,form.enabled,digest(form.worker_token) if form.worker_token else None))
-            except sqlite3.IntegrityError:
-                raise HTTPException(409,'凭据已分配') from None
-            token_set = conn.execute('SELECT verifier IS NOT NULL FROM stage_bots WHERE project=? AND id=?',(project_id,bot_id)).fetchone()[0]
-            return dict(id=bot_id,name=form.name,enabled=form.enabled,token_set=bool(token_set))
+
+        def _persist_bot():
+            with transaction(project_id) as conn:
+                try:
+                    conn.execute('''INSERT INTO stage_bots(project,id,name,enabled,verifier) VALUES(?,?,?,?,?) ON CONFLICT(project,id) DO UPDATE SET
+                        name=excluded.name,enabled=excluded.enabled,verifier=coalesce(excluded.verifier,stage_bots.verifier),
+                        last_seen=CASE WHEN excluded.verifier IS NOT NULL AND excluded.verifier IS NOT stage_bots.verifier
+                            THEN NULL ELSE stage_bots.last_seen END''',
+                        (project_id,bot_id,form.name,form.enabled,digest(form.worker_token) if form.worker_token else None))
+                except sqlite3.IntegrityError:
+                    raise HTTPException(409,'凭据已分配') from None
+                token_set = conn.execute('SELECT verifier IS NOT NULL FROM stage_bots WHERE project=? AND id=?',(project_id,bot_id)).fetchone()[0]
+                return dict(id=bot_id,name=form.name,enabled=form.enabled,token_set=bool(token_set))
+
+        return await run_in_threadpool(_persist_bot)
 
     @router.put('/admin/bindings/{stage_id}',dependencies=[Depends(local_admin)])
     def bind(project_id:int,stage_id:Stage,form:Binding):

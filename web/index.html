@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="/flow-navigation.css?v=20261127-ux1">
   <link rel="stylesheet" href="/form-layout.css?v=20261202-v4">
   <link rel="stylesheet" href="/account-overview.css?v=1">
-  <link rel="stylesheet" href="/workbench-next.css?v=20261202-v4">
+  <link rel="stylesheet" href="/workbench-next.css?v=20261209-ux3">
   <link rel="icon" type="image/webp" href="/brand/chestnut-avatar.webp">
 </head>
 <body>
@@ -89,54 +89,56 @@
       </div>
 
       <form id="welcomeForm" class="workCard narrowCard">
-        <h2>这个项目做什么内容？</h2>
-        <p class="cardHint">按栏目、客户或专题建立项目，分别管理素材和稿件。下面的设置以后都能调整。</p>
+        <h2>10 秒建好你的工作台</h2>
+        <p class="cardHint">只需起个项目名（或点选下方场景模板），立刻就能导入素材、跑选题、写稿。AI 模型和外部工具随时可以在「配置」里补充。</p>
         <label>项目名称
           <input name="name" value="我的内容项目" maxlength="100" pattern=".*\S.*" title="请输入项目名称，至少包含一个非空白字符" required>
         </label>
+        <div class="welcomeQuickPresets" id="welcomeQuickPresets">
+          <span class="presetLabel">一键套用常见场景：</span>
+          <button type="button" class="presetChip" data-welcome-name="短视频与小红书内容" data-welcome-audience="想看干货避坑的普通用户" data-welcome-style="短视频口播脚本">📱 短视频 / 小红书</button>
+          <button type="button" class="presetChip" data-welcome-name="公众号与深度专栏" data-welcome-audience="关注深度拆解的行业读者" data-welcome-style="深度专栏文章">📝 公众号 / 深度长文</button>
+          <button type="button" class="presetChip" data-welcome-name="行业竞品与情报追踪" data-welcome-audience="产品与运营团队" data-welcome-style="行业研究简报">🔍 行业竞品调研</button>
+        </div>
         <div class="pair">
-          <label>默认目标受众（选填）
-            <input name="audience" maxlength="200" placeholder="例如：科技从业者、社区居民、产品团队">
+          <label>写给谁看（选填）
+            <input name="audience" maxlength="200" placeholder="例如：科技从业者、新手家长、产品团队">
           </label>
-          <label>默认成稿形式
-            <input name="style" value="文章" maxlength="100" placeholder="例如：深度长文、公众号推文、周报">
+          <label>常用成稿形式
+            <input name="style" value="文章" maxlength="100" placeholder="例如：深度长文、小红书图文、口播脚本">
           </label>
         </div>
-        <section class="setupIntro" aria-label="素材来源">
-          <fieldset class="choiceField"><legend>从哪里开始整理素材？</legend><div class="segmentedChoice"><label><input type="radio" name="library_provider" value="local" checked><span>先使用本机</span></label><label><input type="radio" name="library_provider" value="notion"><span>连接 Notion</span></label><label><input type="radio" name="library_provider" value="feishu"><span>连接飞书多维表格</span></label></div></fieldset>
-          <p id="welcomeLibraryHelp" aria-live="polite">可以上传本地文件，也可以跟踪平台账号和话题。</p>
-          <p class="fieldHelp">项目、素材和稿件保存在运行工作台的电脑上。选择线上资料库后，可在项目中授权并导入记录。</p>
-        </section>
-        <details class="operatorDetails"><summary>连接 AI 与多媒体服务（选填）</summary>
+        <details class="operatorDetails"><summary>选填：先接一个 AI 模型（支持 DeepSeek / 通义 / Kimi / Ollama 一键填入）</summary>
           <p id="welcomeProcessingStatus" role="status">正在检查内容处理服务…</p>
-          <button type="button" class="secondary" data-config="connectionSettings">连接或检测内容处理服务</button>
-          <p class="fieldHelp">设置完成后，点「返回项目初始化」继续填写。</p>
+          <button type="button" class="secondary" data-config="connectionSettings">10 秒配置或检测 AI 服务</button>
+          <p class="fieldHelp">配完后点顶部「返回刚才的页面」即可继续；不配也能先用本地规则体验全部流程。</p>
         </details>
-        <details id="initialSource" class="operatorDetails"><summary>先跟踪一个账号或话题（选填）</summary>
-          <p class="fieldHelp">选择要跟踪的话题或作者。创建项目后，在本机浏览器用「DM 发布助手」采集平台作品。</p>
+        <details id="initialSource" class="operatorDetails"><summary>选填：顺手添加第一个采集话题或对标账号</summary>
+          <p class="fieldHelp">填写后创建项目时自动生成第一条采集任务；留空也可稍后在「采集管理」添加。</p>
           <fieldset class="platformField"><legend>选择内容平台</legend><input type="hidden" name="platform" value="xiaohongshu"><div class="platformPicker" data-platform-picker></div></fieldset>
           <fieldset class="choiceField"><legend>想跟踪什么</legend><div class="segmentedChoice"><label><input type="radio" name="mode" value="topic" checked><span>一个话题</span></label><label><input type="radio" name="mode" value="account"><span>一个账号</span></label></div></fieldset>
           <label><span id="welcomeQueryLabel">话题关键词</span><input name="query" maxlength="2048" placeholder="例如 AI科普、旅行攻略、摄影教程" aria-describedby="welcomeQueryHelp"></label>
           <p id="welcomeQueryHelp" class="fieldHelp">填写你关心的方向；留空也可以先创建项目。</p>
           <label>采集账号备注（选填）<input name="collector_label" placeholder="例如：运营用浏览器账号"></label>
-          <p class="fieldHelp">备注仅供自己辨认。实际采集使用浏览器在该平台当前登录的账号。</p>
           <div class="pair">
             <label>每次最多采多少条<input name="limit" type="number" min="1" max="50" step="1" value="10" required></label>
             <label>每件作品评论上限（0 为关闭）<input name="comment_limit" type="number" min="0" max="20" value="20" required></label>
             <label>多久采一次<select name="minutes"><option value="0">需要时手动采集</option><option value="60">每小时</option><option value="360">每 6 小时</option><option value="1440">每天</option></select></label>
           </div>
-          <p class="fieldHelp">定时任务到期后，在「采集管理」点击继续，用扩展确认本轮采集。</p>
         </details>
-        <details id="onboardingStorage" class="operatorDetails"><summary>高级选项：更换本机保存文件夹</summary>
-          <p class="fieldHelp">使用默认位置无需填写。只有需要保存到另一块硬盘时才填写运行工作台的电脑上的完整路径，这不是手机上的文件夹，也不是数据库地址。</p>
-          <label>新文件夹路径（选填）<input id="welcomeDirectory" autocomplete="off" placeholder="留空，继续使用当前存储位置"></label>
-          <p class="fieldHelp">更换位置时会复制并校验所有项目的数据，原位置保留；目标目录已有数据库时不会覆盖。</p>
+        <details id="onboardingStorage" class="operatorDetails"><summary>更多选填：连接 Notion / 飞书资料库，或更换本机存储目录</summary>
+          <section class="setupIntro" aria-label="素材来源">
+            <fieldset class="choiceField"><legend>从哪里开始整理素材？</legend><div class="segmentedChoice"><label><input type="radio" name="library_provider" value="local" checked><span>先使用本机（推荐）</span></label><label><input type="radio" name="library_provider" value="notion"><span>连接 Notion</span></label><label><input type="radio" name="library_provider" value="feishu"><span>连接飞书多维表格</span></label></div></fieldset>
+            <p id="welcomeLibraryHelp" aria-live="polite">默认保存在这台电脑本地 SQLite，无需注册任何云账号。</p>
+          </section>
+          <label>新文件夹路径（选填，不改则留空）<input id="welcomeDirectory" autocomplete="off" placeholder="留空，继续使用当前存储位置"></label>
+          <p class="fieldHelp">仅在需要保存到外接硬盘等位置时填写完整路径。</p>
         </details>
         <div class="formActions">
           <button type="submit" value="collection" class="primary">创建项目，进入采集</button>
           <button type="submit" value="import" class="secondary">导入本地素材</button>
-          <button type="submit" value="overview" class="ghost">稍后采集，进入总览</button>
-          <button type="submit" value="sample" class="ghost">用示例试一遍</button>
+          <button type="submit" value="sample" class="secondary">用示例跑一遍全流程</button>
+          <button type="submit" value="overview" class="ghost">直接进总览</button>
         </div>
       </form>
     </section>
@@ -602,7 +604,10 @@
       <section id="notionKbPanel" class="workCard">
         <div class="ph"><h2>Notion 知识库同步（把采集数据与选题直接存入 Notion）</h2><small>完全可选 · 默认存本机</small></div>
         <p id="notionKbStats" class="fieldHelp">可选功能：默认数据保存在本机（或你指定的任意本地文件夹）。若想把 Notion 当数据库，可用「一键在 Notion 自动建表」或直接粘贴已有数据库链接。</p>
-        <div class="formActions"><button type="button" id="notionOauthBtn" class="secondary" hidden>通过 Notion 官方 OAuth 一键弹窗授权</button></div>
+        <div class="formActions">
+          <button type="button" id="notionOauthBtn" class="secondary" hidden>通过 Notion 官方 OAuth 一键弹窗授权</button>
+          <button type="button" class="ghost" data-config="onlineLibraries">从已有 Notion / 飞书表格导入历史素材 →</button>
+        </div>
         <form id="notionKbForm">
           <label>Notion 集成密钥（Internal Integration Secret，若已用 OAuth 授权可留空）
             <input type="password" name="token" autocomplete="new-password" maxlength="4096" placeholder="粘贴 ntn_… 或 secret_… 密钥">
@@ -834,25 +839,25 @@
   <script src="/accounts.js?v=20261128-r1"></script>
   <script src="/integrations.js?v=20261201-mt1"></script>
   <script src="/online-source-editor.js?v=20261201"></script>
-  <script src="/dashboard.js?v=20261202-u1"></script>
-  <script src="/collection-tasks.js?v=20261202-v4"></script>
-  <script src="/processing-settings.js?v=20261128-r1"></script>
+  <script src="/dashboard.js?v=20261209-ux3"></script>
+  <script src="/collection-tasks.js?v=20261209-ux2"></script>
+  <script src="/processing-settings.js?v=20261209-ux2"></script>
   <script src="/online-libraries.js?v=20261128-r1"></script>
   <script src="/notion-kb.js?v=20261201-mt4"></script>
-  <script src="/workflow-settings.js?v=20261202-p1"></script>
+  <script src="/workflow-settings.js?v=20261209-ux2"></script>
   <script src="/stage-tools.js?v=20261201-mt4"></script>
   <script src="/service-credentials.js?v=20261127-ux1"></script>
   <script src="/draft-archive.js?v=20261128-r1"></script>
   <script src="/source-workspace.js?v=20261202-v4"></script>
-  <script src="/stage-bots.js?v=1"></script>
-  <script src="/configuration-center.js?v=20261202-u1"></script>
-  <script src="/updater.js?v=20261202-u1"></script>
-  <script src="/date-picker.js?v=20261127-ui6"></script>
+  <script src="/stage-bots.js?v=20261209-ux2"></script>
+  <script src="/configuration-center.js?v=20261209-ux3"></script>
+  <script src="/updater.js?v=20261209-ux2"></script>
+  <script src="/date-picker.js?v=20261209-ux2"></script>
   <script src="/select-control.js?v=20261202-v4"></script>
-  <script src="/reader-signals.js?v=20261202-v4"></script>
+  <script src="/reader-signals.js?v=20261209-ux2"></script>
   <script src="/peer-report.js?v=20261202-v4"></script>
-  <script src="/library.js?v=20261202-v5"></script>
-  <script src="/publishing.js?v=20261201-mt1"></script>
+  <script src="/library.js?v=20261209-ux2"></script>
+  <script src="/publishing.js?v=20261209-ux2"></script>
   <script src="/workbench-ux.js?v=20261202-v4"></script>
 </body>
 </html>

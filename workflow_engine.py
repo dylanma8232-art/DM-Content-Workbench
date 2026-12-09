@@ -189,16 +189,41 @@ def _model_research(ledger, config):
     schema={'type':'object','properties':{key:{'type':'array','items':material_finding if key=='material_findings' else finding,'maxItems':3}
         for key in ('summary','material_findings','gaps','conflicts')},
         'required':['summary','material_findings','gaps','conflicts'],'additionalProperties':False}
+    headers = {'Authorization': 'Bearer ' + config['model_key']} if config.get('model_key') else {}
+    messages = [
+        {'role': 'system', 'content': prompt},
+        {'role': 'user', 'content': json.dumps({'focus': config.get('focus', ''), 'ledger': ledger}, ensure_ascii=False)},
+    ]
+    formats = [
+        {'type': 'json_schema', 'json_schema': {'name': 'evidence_research', 'strict': True, 'schema': schema}},
+        {'type': 'json_object'},
+        None,
+    ]
+    response = None
     try:
-        response = httpx.post(
-            base + '/chat/completions', timeout=60, follow_redirects=False,
-            headers={'Authorization': 'Bearer ' + config['model_key']} if config.get('model_key') else {},
-            json={'model': model, 'max_tokens': tokens, 'response_format': {'type':'json_schema','json_schema':{'name':'evidence_research','strict':True,'schema':schema}},
-                  'messages': [{'role': 'system', 'content': prompt}, {'role': 'user', 'content':
-                      json.dumps({'focus': config.get('focus', ''), 'ledger': ledger}, ensure_ascii=False)}]},
-        )
-        response.raise_for_status()
-        result = json.loads(response.json()['choices'][0]['message']['content'])
+        for idx, fmt in enumerate(formats):
+            body = {'model': model, 'max_tokens': tokens, 'messages': messages}
+            if fmt is not None:
+                body['response_format'] = fmt
+            response = httpx.post(
+                base + '/chat/completions',
+                timeout=60,
+                follow_redirects=False,
+                headers=headers,
+                json=body,
+            )
+            if response.status_code in (400, 422) and idx < len(formats) - 1:
+                continue
+            response.raise_for_status()
+            break
+        raw_content = response.json()['choices'][0]['message']['content']
+        if isinstance(raw_content, str):
+            stripped = raw_content.strip()
+            if stripped.startswith('```'):
+                stripped = re.sub(r'^```(?:json)?\s*|\s*```$', '', stripped, flags=re.IGNORECASE)
+            result = json.loads(stripped)
+        else:
+            raise ValueError()
         if not isinstance(result, dict) or set(result) != {'summary', 'material_findings', 'gaps', 'conflicts'}:
             raise ValueError()
         for key, rows in result.items():
@@ -215,6 +240,19 @@ def _model_research(ledger, config):
                         ledger[ref]['material_id'] != row['material_id'] for ref in row['refs'])):
                     raise ValueError()
         return result
+    except httpx.TimeoutException as exc:
+        raise HTTPException(502, '模型响应超时，请稍后重试或适当缩短分析范围；当前进度已保留') from exc
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else 0
+        if code in (401, 403):
+            detail = '模型 API Key 无效或无权访问，请在配置中检查密钥；当前进度已保留'
+        elif code == 404:
+            detail = '模型接口地址或模型名称不存在，请检查配置；当前进度已保留'
+        elif code == 429:
+            detail = '模型服务触发限流或配额不足，请稍后重试；当前进度已保留'
+        else:
+            detail = f'模型调用失败（HTTP {code}），请检查服务连接后重试；当前进度已保留'
+        raise HTTPException(502, detail) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(502, '模型调用失败，请检查服务连接后重试；当前进度已保留') from exc
     except (ValueError, KeyError, IndexError, TypeError) as exc:

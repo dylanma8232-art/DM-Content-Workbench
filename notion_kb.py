@@ -525,7 +525,8 @@ def sync_project_topics(database, project_id: int, settings: dict, *, only_locke
         db_meta = client.ensure_database(target_addr)
         for ikey, badge_kind, topic in to_sync:
             plan = topic.get("action_plan") or {}
-            viability = (plan.get("viability") or {}).get("label") or "已评估"
+            viability_obj = plan.get("viability") or {}
+            viability = viability_obj.get("grade") or viability_obj.get("label") or "已评估"
             pillar = plan.get("pillar") or ""
             niche_pillar = " · ".join(filter(None, [niche, pillar]))
             first_url = next((ev.get("source_url") for ev in (topic.get("evidence") or []) if ev.get("source_url")), "")
@@ -605,6 +606,20 @@ def sync_project_topics(database, project_id: int, settings: dict, *, only_locke
     return {"synced": synced, "database_title": db_meta["title"], "sample_urls": sample_urls, "message": msg}
 
 
+_SYNC_LOCKS_GUARD = threading.Lock()
+_PROJECT_SYNC_LOCKS: dict[tuple[int, str], threading.Lock] = {}
+
+
+def _project_sync_lock(project_id: int, kind: str) -> threading.Lock:
+    key = (int(project_id), kind)
+    with _SYNC_LOCKS_GUARD:
+        lock = _PROJECT_SYNC_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROJECT_SYNC_LOCKS[key] = lock
+        return lock
+
+
 def schedule_auto_sync_materials(database, project_settings, project_id: int):
     try:
         with database() as conn:
@@ -617,10 +632,15 @@ def schedule_auto_sync_materials(database, project_settings, project_id: int):
         return
 
     def _job():
+        lock = _project_sync_lock(project_id, "materials")
+        if not lock.acquire(blocking=False):
+            return
         try:
             sync_project_materials(database, project_id, settings, limit=25)
         except Exception as exc:
             logging.getLogger(__name__).warning("Notion 采集自动同步未完成 (%s)", type(exc).__name__)
+        finally:
+            lock.release()
 
     threading.Thread(target=_job, daemon=True).start()
 
@@ -637,10 +657,15 @@ def schedule_auto_sync_topics(database, project_settings, project_id: int):
         return
 
     def _job():
+        lock = _project_sync_lock(project_id, "topics")
+        if not lock.acquire(blocking=False):
+            return
         try:
             sync_project_topics(database, project_id, settings, only_locked=True)
         except Exception as exc:
             logging.getLogger(__name__).warning("Notion 选题自动同步未完成 (%s)", type(exc).__name__)
+        finally:
+            lock.release()
 
     threading.Thread(target=_job, daemon=True).start()
 

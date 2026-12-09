@@ -221,67 +221,70 @@ def mount(app, database, get_run, project_settings):
         except (ValueError, TypeError):
             raise HTTPException(422, '请提供有效的版本和资料库编号') from None
         version = form['version']
-        with database() as conn:
-            conn.execute('BEGIN IMMEDIATE')
-            run = get_run(conn, run_id)
-            content = _approved(run, version)
-            project = run['project_id']
-            settings = project_settings(conn, project)
-            library_id = form.get('library_id', settings.get('archive_library_id'))
-            if type(library_id) is not int or library_id < 1:
-                raise HTTPException(422, '请在项目设置中选择归档资料库，或在归档面板选择目标')
-            _schema(conn)
-            target = libraries._load(conn, project, library_id)
-            libraries._target(target)
-            digest = hashlib.sha256(content.encode()).hexdigest()
-            previous = conn.execute('SELECT * FROM draft_archives WHERE run_id=? AND version=? AND library_id=?',
-                                    (run_id, version, library_id)).fetchone()
-            if previous:
-                if previous['draft_hash'] != digest:
-                    raise HTTPException(409, '稿件内容已变化，请保存新版本并重新审核')
-                if previous['state'] != 'failed':
-                    return _receipt(previous)
-                receipt_id = previous['id']
-                conn.execute("UPDATE draft_archives SET state='sending',message='',updated_at=CURRENT_TIMESTAMP WHERE id=?", (receipt_id,))
-            else:
-                receipt_id = conn.execute('''INSERT INTO draft_archives
-                    (project_id,run_id,version,library_id,draft_hash,provider,target_name,state)
-                    VALUES(?,?,?,?,?,?,?,'sending')''',
-                    (project, run_id, version, library_id, digest, target['provider'], target['name'])).lastrowid
-            title = str((run['payload'].get('topic') or {}).get('title') or run.get('name') or '已审核稿件')
-        remote = ArchiveRemote(target)
-        state, message, remote_id, remote_url = 'failed', '', '', ''
-        creating = False
-        try:
-            remote.prepare(title, content)
-            # Recheck after schema reads. Hold the write lock through creation so
-            # review revocation/draft editing cannot race the outgoing write.
+        from starlette.concurrency import run_in_threadpool
+
+        def _execute_archive():
             with database() as conn:
                 conn.execute('BEGIN IMMEDIATE')
-                current = get_run(conn, run_id)
-                current_content = _approved(current, version)
-                if (current['project_id'] != project or current_content != content
-                        or libraries._load(conn, project, library_id) != target):
-                    raise HTTPException(409, '稿件或资料库配置已变化，请重新核对')
-            creating = True
-            remote_id, remote_url = remote.create()
-            state, message = 'sent', '已归档当前审核版本'
-        except HTTPException:
+                run = get_run(conn, run_id)
+                content = _approved(run, version)
+                project = run['project_id']
+                settings = project_settings(conn, project)
+                library_id = form.get('library_id', settings.get('archive_library_id'))
+                if type(library_id) is not int or library_id < 1:
+                    raise HTTPException(422, '请在项目设置中选择归档资料库，或在归档面板选择目标')
+                _schema(conn)
+                target = libraries._load(conn, project, library_id)
+                libraries._target(target)
+                digest = hashlib.sha256(content.encode()).hexdigest()
+                previous = conn.execute('SELECT * FROM draft_archives WHERE run_id=? AND version=? AND library_id=?',
+                                        (run_id, version, library_id)).fetchone()
+                if previous:
+                    if previous['draft_hash'] != digest:
+                        raise HTTPException(409, '稿件内容已变化，请保存新版本并重新审核')
+                    if previous['state'] != 'failed':
+                        return _receipt(previous)
+                    receipt_id = previous['id']
+                    conn.execute("UPDATE draft_archives SET state='sending',message='',updated_at=CURRENT_TIMESTAMP WHERE id=?", (receipt_id,))
+                else:
+                    receipt_id = conn.execute('''INSERT INTO draft_archives
+                        (project_id,run_id,version,library_id,draft_hash,provider,target_name,state)
+                        VALUES(?,?,?,?,?,?,?,'sending')''',
+                        (project, run_id, version, library_id, digest, target['provider'], target['name'])).lastrowid
+                title = str((run['payload'].get('topic') or {}).get('title') or run.get('name') or '已审核稿件')
+            remote = ArchiveRemote(target)
+            state, message, remote_id, remote_url = 'failed', '', '', ''
+            creating = False
+            try:
+                remote.prepare(title, content)
+                with database() as conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    current = get_run(conn, run_id)
+                    current_content = _approved(current, version)
+                    if (current['project_id'] != project or current_content != content
+                            or libraries._load(conn, project, library_id) != target):
+                        raise HTTPException(409, '稿件或资料库配置已变化，请重新核对')
+                creating = True
+                remote_id, remote_url = remote.create()
+                state, message = 'sent', '已归档当前审核版本'
+            except HTTPException:
+                with database() as conn:
+                    conn.execute("UPDATE draft_archives SET state='failed',message='归档校验未通过，请核对版本、字段及写入权限',updated_at=CURRENT_TIMESTAMP WHERE id=?", (receipt_id,))
+                raise
+            except RemoteError as error:
+                state = 'uncertain' if error.uncertain else 'failed'
+                message = ('发送结果不确定，请先在远端核实是否已创建；已阻止重复发送，请勿盲目重试'
+                           if error.uncertain else '归档失败，请检查字段及独立的写入权限；可重试或导出 Markdown 手动归档')
+            except Exception:
+                # Once a create may have happened, never invite a blind retry.
+                state = 'uncertain' if creating else 'failed'
+                message = ('发送结果不确定，请先在远端核实；已阻止重复发送' if creating
+                           else '归档校验失败，请检查目标字段及写入权限；可导出 Markdown 手动归档')
+            finally:
+                remote.client.close()
             with database() as conn:
-                conn.execute("UPDATE draft_archives SET state='failed',message='归档校验未通过，请核对版本、字段及写入权限',updated_at=CURRENT_TIMESTAMP WHERE id=?", (receipt_id,))
-            raise
-        except RemoteError as error:
-            state = 'uncertain' if error.uncertain else 'failed'
-            message = ('发送结果不确定，请先在远端核实是否已创建；已阻止重复发送，请勿盲目重试'
-                       if error.uncertain else '归档失败，请检查字段及独立的写入权限；可重试或导出 Markdown 手动归档')
-        except Exception:
-            # Once a create may have happened, never invite a blind retry.
-            state = 'uncertain' if creating else 'failed'
-            message = ('发送结果不确定，请先在远端核实；已阻止重复发送' if creating
-                       else '归档校验失败，请检查目标字段及写入权限；可导出 Markdown 手动归档')
-        finally:
-            remote.client.close()
-        with database() as conn:
-            conn.execute('''UPDATE draft_archives SET state=?,remote_id=?,remote_url=?,message=?,
-                updated_at=CURRENT_TIMESTAMP WHERE id=?''', (state, remote_id, remote_url, message, receipt_id))
-            return _receipt(conn.execute('SELECT * FROM draft_archives WHERE id=?', (receipt_id,)).fetchone())
+                conn.execute('''UPDATE draft_archives SET state=?,remote_id=?,remote_url=?,message=?,
+                    updated_at=CURRENT_TIMESTAMP WHERE id=?''', (state, remote_id, remote_url, message, receipt_id))
+                return _receipt(conn.execute('SELECT * FROM draft_archives WHERE id=?', (receipt_id,)).fetchone())
+
+        return await run_in_threadpool(_execute_archive)

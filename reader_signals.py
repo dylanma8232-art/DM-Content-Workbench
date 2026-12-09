@@ -1140,6 +1140,7 @@ def mount(app, database, project_settings, insert_run=None, persist=None):
         audience = cfg.get('audience') or '目标受众读者'
         style = cfg.get('style') or '文章'
         used_engine = 'local'
+        fallback_note = ''
         content = None
         if os.getenv('DM_MODEL_BASE_URL', '').strip() and os.getenv('DM_MODEL_NAME', '').strip():
             try:
@@ -1152,7 +1153,10 @@ def mount(app, database, project_settings, insert_run=None, persist=None):
                     connections.generate,
                 )
                 used_engine = 'model'
-            except Exception:
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning('选题一键成稿模型调用失败，已回退本地结构化草稿 (%s)', type(exc).__name__)
+                fallback_note = '模型调用失败，已自动回退本地结构化草稿'
                 content = None
         if not content:
             content = workflow_engine.draft(
@@ -1173,12 +1177,30 @@ def mount(app, database, project_settings, insert_run=None, persist=None):
             run['payload']['cleaned'] = cleaned
             run['payload'].update(analyzed)
             run['payload']['topic'] = topic_obj
-            run['payload']['generation'] = {'style': style, 'audience': audience, 'engine': used_engine, 'evidence': quotes}
+            gen_meta = {'style': style, 'audience': audience, 'engine': used_engine, 'evidence': quotes}
+            if fallback_note:
+                gen_meta['fallback_note'] = fallback_note
+            run['payload']['generation'] = gen_meta
             run['payload']['drafts'] = [full_draft]
             run['payload']['draft_updated'] = datetime.now(UTC).isoformat()
             run['stage'] = 5
             persist(conn, run)
             run_id = run['id']
+            lock_row = conn.execute(
+                'SELECT snapshot FROM reader_signal_locks WHERE project=? AND day=? AND problem_key=?',
+                (project, day, wanted),
+            ).fetchone()
+            if lock_row:
+                try:
+                    snap = json.loads(lock_row['snapshot'] or '{}')
+                except ValueError:
+                    snap = {}
+                if isinstance(snap, dict):
+                    snap['run_id'] = run_id
+                    conn.execute(
+                        'UPDATE reader_signal_locks SET snapshot=? WHERE project=? AND day=? AND problem_key=?',
+                        (json.dumps(snap, ensure_ascii=False), project, day, wanted),
+                    )
 
         if locked_now:
             import notion_kb

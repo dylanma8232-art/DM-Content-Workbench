@@ -395,32 +395,37 @@ def mount(app, database, project_settings, insert_run, root=None):
             raise
         except (ValueError, TypeError, ValidationError):
             _fail("配置格式有误，请检查必填项和字段长度", 422)
-        with database() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            project_settings(conn, project)
-            _schema(conn)
-            previous = _load(conn, project, form["id"]) if form["id"] else None
-            if previous and previous["provider"] != form["provider"]:
-                _fail("修改服务类型时请新建连接", 422)
-            token = form.pop("token") or (previous["token"] if previous else "")
-            secret = form.pop("app_secret") or (previous["app_secret"] if previous else "")
-            if (form["provider"] == "notion" and not token) or (form["provider"] == "feishu" and (not secret or not form["app_id"])):
-                _fail("请填写在线库读取凭据", 422)
-            # Disallow accidental disclosure of credentials pasted into public metadata.
-            if any(value and value in str(form) for value in (token, secret)):
-                _fail("请将凭据仅填写在密钥栏中", 422)
-            values = tuple(form[k] for k in ("provider", "name", "address", "title_field", "body_field", "app_id", "table_id"))
-            if previous:
-                library_id = previous["id"]
-                conn.execute('DELETE FROM online_library_results WHERE library_id=?', (library_id,))
-                conn.execute('''UPDATE online_libraries SET provider=?,name=?,address=?,title_field=?,body_field=?,
-                    app_id=?,table_id=?,status='configured' WHERE id=? AND project_id=?''', (*values, library_id, project))
-            else:
-                library_id = conn.execute('''INSERT INTO online_libraries
-                    (provider,name,address,title_field,body_field,app_id,table_id,status,project_id)
-                    VALUES(?,?,?,?,?,?,?,'configured',?)''', (*values, project)).lastrowid
-            conn.execute("INSERT OR REPLACE INTO online_library_secrets VALUES(?,?,?)", (library_id, token, secret))
-            return _public(_load(conn, project, library_id))
+        from starlette.concurrency import run_in_threadpool
+
+        def _persist_library():
+            with database() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                project_settings(conn, project)
+                _schema(conn)
+                previous = _load(conn, project, form["id"]) if form["id"] else None
+                if previous and previous["provider"] != form["provider"]:
+                    _fail("修改服务类型时请新建连接", 422)
+                token = form.pop("token") or (previous["token"] if previous else "")
+                secret = form.pop("app_secret") or (previous["app_secret"] if previous else "")
+                if (form["provider"] == "notion" and not token) or (form["provider"] == "feishu" and (not secret or not form["app_id"])):
+                    _fail("请填写在线库读取凭据", 422)
+                # Disallow accidental disclosure of credentials pasted into public metadata.
+                if any(value and value in str(form) for value in (token, secret)):
+                    _fail("请将凭据仅填写在密钥栏中", 422)
+                values = tuple(form[k] for k in ("provider", "name", "address", "title_field", "body_field", "app_id", "table_id"))
+                if previous:
+                    library_id = previous["id"]
+                    conn.execute('DELETE FROM online_library_results WHERE library_id=?', (library_id,))
+                    conn.execute('''UPDATE online_libraries SET provider=?,name=?,address=?,title_field=?,body_field=?,
+                        app_id=?,table_id=?,status='configured' WHERE id=? AND project_id=?''', (*values, library_id, project))
+                else:
+                    library_id = conn.execute('''INSERT INTO online_libraries
+                        (provider,name,address,title_field,body_field,app_id,table_id,status,project_id)
+                        VALUES(?,?,?,?,?,?,?,'configured',?)''', (*values, project)).lastrowid
+                conn.execute("INSERT OR REPLACE INTO online_library_secrets VALUES(?,?,?)", (library_id, token, secret))
+                return _public(_load(conn, project, library_id))
+
+        return await run_in_threadpool(_persist_library)
 
     def read(project, library_id, preview):
         with database() as conn:

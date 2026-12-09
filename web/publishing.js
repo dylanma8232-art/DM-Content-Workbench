@@ -361,10 +361,16 @@
       posts.before(fold);
     }
     const body = fold.querySelector('.publishWeeklyBody');
-    let activeDays = 7;
+    if (fold.dataset.project !== String(page.project)) {
+      fold.dataset.project = String(page.project);
+      fold.dataset.days = '7';
+      body.replaceChildren();
+    }
+    let activeDays = Number(fold.dataset.days) || 7;
 
     async function loadWeekly(days = activeDays) {
       activeDays = days;
+      fold.dataset.days = String(days);
       body.textContent = '正在汇总跨平台复盘数据…';
       try {
         const report = await api(page.base + '/weekly-review?days=' + days);
@@ -1073,6 +1079,6 @@
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && session && current(session)) refresh(session);
   });
-  byId('publishingNav').onclick = () => openPublishing();
+  byId('publishingNav').onclick = handle(() => openPublishing());
   window.openPublishing = openPublishing;
 })();

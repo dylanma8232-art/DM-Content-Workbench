@@ -77,7 +77,7 @@ async def lifespan(application):
     finally:
         stop.set()
         worker.join(timeout=1)
-        report_worker.join()
+        report_worker.join(timeout=1)
         update_worker.join(timeout=1)
 
 
@@ -103,9 +103,13 @@ async def host_and_auth_guard(request: Request, call_next):
         return PlainTextResponse("Invalid host header", status_code=400)
 
     basic_cfg = os.environ.get("DM_BASIC_AUTH", "").strip()
-    if basic_cfg and ":" in basic_cfg and request.url.path != "/health":
+    path = request.url.path
+    if basic_cfg and ":" in basic_cfg and path not in ("/health", "/api/notion-kb/oauth/callback"):
         auth_header = request.headers.get("authorization", "")
-        is_bot_bearer = request.url.path.startswith("/api/stage-bots/") and auth_header.lower().startswith("bearer ")
+        is_bot_bearer = (
+            (path.startswith("/api/stage-bots/") or bool(re.match(r"^/api/projects/\d+/bots(?:/|$)", path)))
+            and auth_header.lower().startswith("bearer ")
+        )
         if not is_bot_bearer:
             expected_user, expected_pass = basic_cfg.split(":", 1)
             ok = False
@@ -772,6 +776,33 @@ def create(form: ImportForm):
         )
         conn.execute("""INSERT INTO batches(project_id,run_id,name,received,added,updated,duplicates)
             VALUES(?,?,?,?,?,0,0)""", (form.project_id,run['id'],form.filename or form.name,len(materials),len(materials)))
+        # Bridge single-link / social imports (with url, platform, or reader_comments) into the daily topic board
+        social_mats = [
+            mat for mat in materials
+            if isinstance(mat.get("raw"), dict)
+            and (mat["raw"].get("url") or mat["raw"].get("platform") or mat["raw"].get("reader_comments"))
+        ]
+        if social_mats:
+            reader_signals.initialize(conn)
+            for mat in social_mats:
+                raw = mat["raw"]
+                platform = str(raw.get("platform") or "link").strip() or "link"
+                lane = str(raw.get("signal_lane") or "ai_material").strip() or "ai_material"
+                record = {
+                    **raw,
+                    "title": raw.get("title") or mat.get("title") or "",
+                    "body": raw.get("body") or mat.get("body") or "",
+                    "url": raw.get("url") or "",
+                }
+                if record["title"] or record["body"]:
+                    try:
+                        reader_signals.ingest_work_signal(
+                            conn, form.project_id, lane, platform, record, run_id=run["id"], material_id=mat["id"]
+                        )
+                        if record.get("reader_comments"):
+                            reader_signals.ingest_comments(conn, form.project_id, lane, record)
+                    except Exception:
+                        pass
         return run
 
 
@@ -1094,22 +1125,33 @@ def review_draft(run_id: int, form: Review):
 
 
 def schedule(stop):
+    log = logging.getLogger(__name__)
     while not stop.wait(5):
-        notion_delivery.process_outbox(database)
+        try:
+            notion_delivery.process_outbox(database)
+        except Exception as exc:
+            log.warning("Notion 投递队调度失败 (%s)", type(exc).__name__)
         if hasattr(app.state, 'collect_due'):
-            app.state.collect_due(stop)
-        with database() as conn:
-            ids = conn.execute(
-                "SELECT id FROM sources WHERE minutes>0 AND due<=? AND lease_until<=?",
-                (time.time(), time.time()),
-            ).fetchall()
+            try:
+                app.state.collect_due(stop)
+            except Exception as exc:
+                log.warning("定时采集调度失败 (%s)", type(exc).__name__)
+        try:
+            with database() as conn:
+                ids = conn.execute(
+                    "SELECT id FROM sources WHERE minutes>0 AND due<=? AND lease_until<=?",
+                    (time.time(), time.time()),
+                ).fetchall()
+        except sqlite3.Error as exc:
+            log.warning("读取定时来源失败 (%s)", type(exc).__name__)
+            continue
         for row in ids:
             if stop.is_set():
                 return
             try:
                 source_routes.refresh_source(row["id"], database, insert_run)
             except (HTTPException, ValueError, KeyError, sqlite3.Error) as exc:
-                logging.getLogger(__name__).warning(
+                log.warning(
                     "来源 %s 刷新失败 (%s)", row["id"], type(exc).__name__
                 )
 

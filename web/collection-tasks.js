@@ -261,6 +261,8 @@
           } else {
             row.append(button('填写账号跟踪任务', () => {
               if (!current(ctx) || ctx.creating) return;
+              for (const [, box] of laneChecks) box.checked = false;
+              updateBatchMode();
               fields.platform.value = task.platform;
               fields.mode.value = 'account';
               fields.signal_lane.value = 'peer';
@@ -531,7 +533,16 @@
       const chip = element('span', `${platformNames.find(([id]) => id === item.platform)?.[1] || item.platform} · ${item.account}（${item.source}）`, 'guardChip');
       if (item.removable) {
         const rm = element('button', '移除', 'ghost'); rm.type = 'button';
-        rm.onclick = async () => { await api(`/api/projects/${ctx.project}/collection-guard/accounts?platform=${encodeURIComponent(item.platform)}&account=${encodeURIComponent(item.manual_account)}`, 'DELETE'); refresh(ctx); };
+        rm.onclick = async () => {
+          rm.disabled = true;
+          try {
+            await api(`/api/projects/${ctx.project}/collection-guard/accounts?platform=${encodeURIComponent(item.platform)}&account=${encodeURIComponent(item.manual_account)}`, 'DELETE');
+            refresh(ctx);
+          } catch (error) {
+            notice.textContent = error.message;
+            rm.disabled = false;
+          }
+        };
         chip.append(rm);
       }
       names.append(chip);
@@ -546,10 +557,14 @@
     const submitGuard = async () => {
       const val = input.value.trim();
       if (!val) { input.focus(); return; }
+      go.disabled = true;
       try {
         await api(`/api/projects/${ctx.project}/collection-guard/accounts`, 'POST', {platform: sel.value, account: val});
         refresh(ctx);
-      } catch (error) { notice.textContent = error.message; }
+      } catch (error) {
+        notice.textContent = error.message;
+        go.disabled = false;
+      }
     };
     go.onclick = submitGuard;
     input.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); submitGuard(); } };
@@ -596,6 +611,8 @@
       session = {project, path: `/api/projects/${encodeURIComponent(project)}/collection-tasks`, tasks: [], platforms: [], busy: new Set(), version: 0};
       list.replaceChildren();
       form.reset();
+      for (const [, box] of laneChecks) box.checked = false;
+      updateBatchMode();
       byId('refreshTasks').hidden = true;
       form.querySelector('.taskOptions').open = !matchMedia('(max-width: 700px)').matches;
       const draft=drafts.get(String(project));

@@ -518,6 +518,19 @@ def generate(topic, quote, audience, style, max_tokens=1500):
         if not isinstance(content, str) or not content.strip():
             raise ValueError("empty")
         return content
+    except httpx.TimeoutException as exc:
+        raise HTTPException(502, "模型响应超时，请稍后重试；已保留当前进度") from exc
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else 0
+        if code in (401, 403):
+            detail = "模型 API Key 无效或无权访问，请在配置中检查密钥；已保留当前进度"
+        elif code == 404:
+            detail = "模型接口地址或模型名称不存在，请检查配置；已保留当前进度"
+        elif code == 429:
+            detail = "模型服务触发限流或配额不足，请稍后重试；已保留当前进度"
+        else:
+            detail = f"模型调用失败（HTTP {code}），请检查服务连接后重试；已保留当前进度"
+        raise HTTPException(502, detail) from exc
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         raise HTTPException(502, "模型调用失败或没有返回文字，已保留当前进度") from exc
 

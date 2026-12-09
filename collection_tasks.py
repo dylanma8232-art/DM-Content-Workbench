@@ -643,7 +643,7 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None,
             raw_items = [normalized(task['platform'], Item.model_validate(row)) for row in outcome.get('items', [])]
             for record in raw_items:
                 limit_comments(record, task['comment_limit'])
-            enriched = list(process_content(task, raw_items, budget_seconds=14)) if raw_items else []
+            enriched = list(process_content(task, raw_items, budget_seconds=45)) if raw_items else []
             return commit(
                 project,
                 source,
@@ -836,6 +836,7 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None,
                     persist(conn, run)
                     analysis_job = dispatch_collected_run(conn, run, 'analysis')
                     if not analysis_job:
+                        import analysis as topic_analysis
                         import workflow_engine
                         analyzed = workflow_engine.analyze(
                             materials,
@@ -845,17 +846,7 @@ def mount(app, database, insert_run, project_settings, clean=None, persist=None,
                         run['payload'].update(analyzed)
                         insights = analyzed.get('insights', [])
                         themes = analyzed.get('themes', [])
-                        by_id = {m['id']: m for m in materials}
-                        base_cands = [
-                            {
-                                'key': f'item-{ins["id"]}',
-                                'ids': [ins['id']],
-                                'title': by_id[ins['id']]['title'],
-                                'reason': ins.get('quote') or by_id[ins['id']]['title'],
-                            }
-                            for ins in insights
-                            if ins.get('id') in by_id
-                        ]
+                        base_cands = topic_analysis.recommendations(materials, insights, themes)
                         run['payload']['recommendations'] = workflow_engine.rank_candidates(
                             materials, insights, themes, run['payload']['config'], base_cands
                         )

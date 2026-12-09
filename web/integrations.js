@@ -78,6 +78,7 @@ function initializeConnectors() {
     config.mapping = Object.fromEntries(Object.keys(reportLabels).map(key => [key,form.elements['map_' + key].value.trim()]));
     await api('/api/projects/' + id + '/connectors/' + kind,'PUT',config);
     if (id === projectId && !byId('settings').hidden) await loadConnectorSettings();
+    notify('接口配置已保存。', 'ok');
   });
   const path = () => '/api/projects/' + projectId + '/connectors/reports/';
   byId('connectorPreview').onclick = handle(async () => {
@@ -119,17 +120,17 @@ function initializeConnectors() {
 function attachDraftWebhook(card, runId, version, approved) {
   const fold = element('details','','workFold');
   fold.append(element('summary','发送到第三方接口'));
-  const setup = element('button','配置稿件接收接口','ghost');
+  const setup = element('button','配置稿件接收接口','ghost'); setup.type = 'button';
   setup.onclick = handle(async () => {
     await openConfigSection('draftConnector');
   });
-  const preview = element('button','预览发送内容');
+  const preview = element('button','预览发送内容'); preview.type = 'button';
   const output = element('pre','','resultBox');
-  const send = element('button','确认发送此版本','primary');
+  const send = element('button','确认发送此版本','primary'); send.type = 'button';
   send.hidden = true;
   const base = '/api/runs/' + runId + '/webhook/' + version + '/';
   const history = element('div');
-  const reload = element('button', '刷新投递历史', 'ghost');
+  const reload = element('button', '刷新投递历史', 'ghost'); reload.type = 'button';
   let historyRevision = 0;
   async function loadHistory() {
     const revision = ++historyRevision;

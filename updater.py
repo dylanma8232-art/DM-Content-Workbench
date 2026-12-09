@@ -144,6 +144,10 @@ def inspect_repo(root: Path) -> dict:
     }
 
 
+def _has_managed_service(root: Path, folder: Path) -> bool:
+    return (folder / "local-services.json").is_file() or (root / ".dm-data" / "local-services.json").is_file()
+
+
 def public_status(root: Path, folder: Path) -> dict:
     repo = inspect_repo(root)
     state = load_state(folder)
@@ -152,7 +156,7 @@ def public_status(root: Path, folder: Path) -> dict:
     behind = int(state.get("behind_count") or 0)
     if local_commit and remote_commit and local_commit.get("sha") == remote_commit.get("sha"):
         behind = 0
-    managed_service = (folder / "local-services.json").is_file()
+    managed_service = _has_managed_service(root, folder)
     return {
         "supported": repo["supported"],
         "reason": repo["reason"],
@@ -242,12 +246,30 @@ def is_workbench_busy(database) -> bool:
                 gen = conn.execute("SELECT 1 FROM generating WHERE expires > ? LIMIT 1", (now,)).fetchone()
                 if gen:
                     return True
-            if "stage_bot_jobs" in tables:
+            if "stage_jobs" in tables:
                 job = conn.execute(
-                    "SELECT 1 FROM stage_bot_jobs WHERE status='running' AND lease_expires > ? LIMIT 1",
+                    "SELECT 1 FROM stage_jobs WHERE status='running' AND expires > ? LIMIT 1",
                     (now,),
                 ).fetchone()
                 if job:
+                    return True
+            if "collection_tasks" in tables:
+                reading = conn.execute(
+                    "SELECT 1 FROM collection_tasks WHERE status='reading' LIMIT 1"
+                ).fetchone()
+                if reading:
+                    return True
+            if "collection_material_retries" in tables:
+                retrying = conn.execute(
+                    "SELECT 1 FROM collection_material_retries LIMIT 1"
+                ).fetchone()
+                if retrying:
+                    return True
+            if "outbox" in tables:
+                syncing = conn.execute(
+                    "SELECT 1 FROM outbox WHERE state='同步中' LIMIT 1"
+                ).fetchone()
+                if syncing:
                     return True
     except (sqlite3.Error, OSError, RuntimeError):
         return False
@@ -343,7 +365,7 @@ def apply_update(
         save_state(folder, state)
 
     restarting = False
-    if changed and allow_restart and (folder / "local-services.json").is_file():
+    if changed and allow_restart and _has_managed_service(root, folder):
         restarting = _spawn_delayed_restart(root)
     return {**public_status(root, folder), "updated": changed, "restarting": restarting}
 

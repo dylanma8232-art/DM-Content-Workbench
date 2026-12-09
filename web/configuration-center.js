@@ -14,6 +14,83 @@
   }
   const body=element('div','','settingsGroup');
   const panels=['storageAdvanced','autoUpdateCard','notionKbPanel','thirdParty','rulesCard','connectionSettings','projectCard','stageBots','projectRuleSummary'].map(byId).filter(Boolean);
+  const coreOrder = ['connectionSettings', 'rulesCard', 'notionKbPanel', 'feishuConnector'];
+  const coreMap = new Map();
+  const navChildren = Array.from(nav.children);
+  const coreWrap = element('div', '', 'settingsTabsCore');
+  const advFold = element('details', '', 'advancedSettingsFold');
+  const advSummary = element('summary', '进阶与系统设置（一般无需修改）');
+  const advList = element('div', '', 'settingsTabsAdvanced');
+  advFold.append(advSummary, advList);
+  for (const child of navChildren) {
+    const hrefTarget = child.tagName === 'A' ? (child.getAttribute('href') || '').replace(/^#/, '') : '';
+    if (coreOrder.includes(hrefTarget)) {
+      if (hrefTarget === 'rulesCard') child.textContent = '赛道与写稿偏好';
+      coreMap.set(hrefTarget, child);
+    } else {
+      advList.append(child);
+    }
+  }
+  for (const key of coreOrder) {
+    if (coreMap.has(key)) coreWrap.append(coreMap.get(key));
+  }
+  nav.replaceChildren(coreWrap, advFold);
+
+  const quickStrip = element('section', '', 'quickSetupStrip');
+  quickStrip.id = 'quickSetupStrip';
+  const quickTitle = element('div', '', 'quickSetupHead');
+  quickTitle.append(
+    element('strong', '3 步极简上手（不配也能用，按需点选）'),
+    element('span', '以下常用项配完即可跑通全链路；其余进阶参数已默认调优并收起。', 'fieldHelp')
+  );
+  const quickCards = element('div', '', 'quickSetupCards');
+  quickStrip.append(quickTitle, quickCards);
+
+  function renderQuickStrip() {
+    const proj = typeof currentProject === 'function' ? currentProject() : {name: '当前项目', settings: {}};
+    const st = proj.settings || {};
+    const modelName = (typeof connectionCache !== 'undefined' && connectionCache?.model) || '';
+    const hasNiche = Boolean((st.niche_name || '').trim() || (st.audience || '').trim());
+    const steps = [
+      {
+        num: '1',
+        title: 'AI 大模型',
+        done: Boolean(modelName),
+        desc: modelName ? `已接入 ${modelName}` : '支持 DeepSeek / 通义 / Kimi / Ollama 一键填入',
+        cta: modelName ? '更换 / 检测' : '10 秒配置',
+        target: 'connectionSettings',
+      },
+      {
+        num: '2',
+        title: '赛道与写稿风格',
+        done: hasNiche,
+        desc: hasNiche ? `${st.niche_name || '通用赛道'} · ${st.style || '文章'}` : '选个行业场景预设，免填几十项规则',
+        cta: hasNiche ? '调整偏好' : '选场景预设',
+        target: 'rulesCard',
+      },
+      {
+        num: '3',
+        title: '外部联动（选填）',
+        done: false,
+        optional: true,
+        desc: '把采集与选题同步到 Notion，或推送到飞书群',
+        cta: '去连接',
+        target: 'notionKbPanel',
+      },
+    ];
+    quickCards.replaceChildren(...steps.map(step => {
+      const card = element('button', '', 'quickStepCard' + (step.done ? ' isDone' : ''));
+      card.type = 'button';
+      const badge = element('span', step.done ? '✓ 已就绪' : step.optional ? '选填' : `第 ${step.num} 步`, 'quickStepBadge');
+      const title = element('strong', step.title);
+      const desc = element('small', step.desc);
+      const action = element('span', step.cta + ' →', 'quickStepAction');
+      card.append(badge, title, desc, action);
+      card.onclick = () => open(step.target);
+      return card;
+    }));
+  }
+
   nav.classList.add('settingsTabs');nav.setAttribute('aria-label','配置分类');
   settings.append(workspace);workspace.append(nav,body);
   for(const panel of panels){panel.classList.add('configSection');body.append(panel);}
@@ -22,7 +99,7 @@
   const narrowRules = matchMedia('(max-width: 700px)');
   let mobileStage = stages[0];
   const scopes=element('p','','configHelp');scopes.setAttribute('role','status');
-  body.prepend(scopes);
+  body.prepend(quickStrip, scopes);
   function ruleSummary() {
     const project = currentProject();
     const root = byId('savedRuleSummary');
@@ -96,8 +173,14 @@
     for(const link of nav.querySelectorAll('a')) {
       const category = target === 'newProject' || target === 'restorePage' ? 'projectCard' : target === 'storageAdvanced' ? 'storageSettings' : stages.includes(target) ? 'rulesCard' : target;
       const active=link.hash==='#'+category;
-      if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+      if(active) {
+        link.setAttribute('aria-current','page');
+        if (advFold.contains(link)) advFold.open = true;
+      } else {
+        link.removeAttribute('aria-current');
+      }
     }
+    renderQuickStrip();
     const global=['storageAdvanced','autoUpdateCard','connectionSettings'].includes(panel.id);
     scopes.textContent=global ? '这里的设置对这台电脑上的所有项目生效。' : panel.id==='rulesCard' ? '正在设置「'+currentProject().name+'」。只想改这一次？导入时展开「本批清洗与分析参数」。' : '当前项目：'+currentProject().name;
     return true;
@@ -117,6 +200,6 @@
     const group = event.target.closest('fieldset.stageSettings');
     if (group?.hidden) open(group.id);
   }, true);
-  window.configurationCenter={open,showCurrent:()=>open(current), get current(){return current;}};
+  window.configurationCenter={open,showCurrent:()=>open(current), refreshQuickStrip: renderQuickStrip, get current(){return current;}};
   open();
 })();

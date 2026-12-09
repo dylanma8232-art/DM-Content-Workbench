@@ -63,6 +63,39 @@
     toggle.setAttribute('aria-expanded',String(!custom.hidden));
     if (!custom.hidden) custom.elements.model_base.focus();
   };
+
+  const PROVIDER_PRESETS = [
+    {id: 'deepseek', label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', needsKey: true},
+    {id: 'qwen', label: '通义千问', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', needsKey: true},
+    {id: 'kimi', label: 'Kimi (Moonshot)', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', needsKey: true},
+    {id: 'siliconflow', label: '硅基流动', base: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-72B-Instruct', needsKey: true},
+    {id: 'openai', label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', needsKey: true},
+    {id: 'ollama', label: '本机 Ollama', base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', needsKey: false},
+  ];
+  const presetBar = element('div', '', 'providerPresetBar');
+  presetBar.append(element('span', '主流大模型一键填入：', 'presetLabel'));
+  for (const preset of PROVIDER_PRESETS) {
+    const chip = element('button', preset.label, 'presetChip');
+    chip.type = 'button';
+    chip.onclick = () => {
+      if (busy) return;
+      custom.hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+      custom.elements.model_base.value = preset.base;
+      custom.elements.model_name.value = preset.model;
+      for (const b of presetBar.querySelectorAll('.presetChip')) b.classList.toggle('isActive', b === chip);
+      if (preset.needsKey) {
+        status.textContent = `已自动填入 ${preset.label} 地址与推荐模型，贴入 API Key 后点击「保存并检测」即可。`;
+        custom.elements.model_key.focus();
+      } else {
+        status.textContent = `已自动填入 ${preset.label} 本机地址（无需密钥），直接点击「保存并检测」即可。`;
+        custom.querySelector('button[type=submit]')?.focus();
+      }
+    };
+    presetBar.append(chip);
+  }
+  const processingBox = byId('processingConnection');
+  if (processingBox && custom) processingBox.insertBefore(presetBar, custom);
   local.onclick=async()=>{
     if (busy) return;
     controls(true);
@@ -98,7 +131,7 @@
       status.textContent=(saved ? '设置已保存，但连接检测未通过。' : '设置未保存。')+error.message;
       if (saved) {
         connectionChecks.model={ok:false,status:'检测未通过',summary:checkSummary('model',error.message+'。请核对模型地址、名称及密钥。')};
-        renderEnvMatrix(await api('/api/connections'));
+        try { renderEnvMatrix(await api('/api/connections')); } catch {}
       }
     } finally {controls(false);}
   };

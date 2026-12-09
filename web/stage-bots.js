@@ -144,7 +144,8 @@
       card.append(element('h3', title), element('p', purpose), field('谁负责', select), field('给助手的任务说明', prompt), button('保存' + title + '设置', async () => {
         await api(session.path + '/admin/bindings/' + id, 'PUT', {bot_id:select.value || null, instruction:prompt.value});
         if (current === session) {
-          data.bindings.find(item => item.stage_id === id).bot_id = select.value || null;
+          const item = data.bindings.find(row => row.stage_id === id);
+          if (item) item.bot_id = select.value || null;
           showAssistants(data.bots);
           feedback.textContent = '已保存，新任务会使用这份说明。';
         }
