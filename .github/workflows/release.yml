@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish or update (e.g. v2.3.5)'
+        required: true
 
 permissions:
   contents: write
@@ -13,20 +18,89 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Build release archive
         run: python tools/build_release.py
+      - name: Extract release title and notes from CHANGELOG.md
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, re, subprocess
+          from pathlib import Path
+
+          tag = os.environ["TAG"].strip()
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          # Find previous git tag before current tag (if any) so notes cover all versions since last release
+          tags = subprocess.run(
+              ["git", "tag", "--sort=-v:refname"],
+              capture_output=True, text=True, check=False
+          ).stdout.splitlines()
+          prev_tag = ""
+          if tag in tags:
+              idx = tags.index(tag)
+              if idx + 1 < len(tags):
+                  prev_tag = tags[idx + 1].strip()
+
+          sections = re.split(r"(?m)^(?=## v\d+\.\d+\.\d+)", changelog)
+          parsed = []
+          for sec in sections:
+              m = re.match(r"^## (v\d+\.\d+\.\d+)\s*(?:·\s*\d{4}-\d{2}-\d{2}\s*)?(?:·\s*(.+))?$", sec.splitlines()[0] if sec else "")
+              if m:
+                  ver = m.group(1).strip()
+                  subtitle = (m.group(2) or "").strip()
+                  body = "\n".join(sec.splitlines()[1:]).strip()
+                  parsed.append((ver, subtitle, body))
+
+          selected = []
+          for ver, subtitle, body in parsed:
+              if prev_tag and ver == prev_tag:
+                  break
+              if selected or ver == tag:
+                  selected.append((ver, subtitle, body))
+
+          if not selected and parsed:
+              selected = [parsed[0]]
+
+          if selected:
+              top_ver, top_sub, _ = selected[0]
+              title = f"{top_ver} · {top_sub}" if top_sub else top_ver
+              chunks = []
+              for i, (ver, sub, body) in enumerate(selected):
+                  heading = f"## {ver} · {sub}" if sub else f"## {ver}"
+                  if i == 0:
+                      chunks.append(f"# {ver} 更新说明\n\n{body}")
+                  else:
+                      chunks.append(f"---\n\n{heading}\n\n{body}")
+              notes = "\n\n".join(chunks).strip()
+          else:
+              title = tag
+              notes = f"发布版本 {tag}"
+
+          if prev_tag:
+              notes += f"\n\n---\n**完整提交对比**: `{prev_tag}...{tag}`\n"
+
+          Path("release_title.txt").write_text(title, encoding="utf-8")
+          Path("release_notes.md").write_text(notes, encoding="utf-8")
+          print("TITLE:", title)
+          print("NOTES_LEN:", len(notes))
+          PY
       - name: Create or update GitHub Release and upload archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          TITLE="$(cat release_title.txt)"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md
             gh release upload "$TAG" dist/DM-Content-Workbench.zip --clobber
           else
             gh release create "$TAG" dist/DM-Content-Workbench.zip \
-              --title "$TAG" \
-              --generate-notes
+              --title "$TITLE" \
+              --notes-file release_notes.md
           fi
